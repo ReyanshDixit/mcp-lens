@@ -396,7 +396,10 @@ async fn readiness_checks_storage_not_overflowing_legacy_aggregates() {
             .await
             .unwrap();
     }
-    assert!(store.summary().await.is_err());
+    assert_eq!(
+        store.summary().await.unwrap().cost_microusd,
+        2 * i128::from(i64::MAX)
+    );
     let app = build_operational_app(
         gateway,
         price(Arc::new(InMemoryCostSink::default())),
