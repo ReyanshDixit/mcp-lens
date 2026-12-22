@@ -15,24 +15,80 @@ use opentelemetry::trace::TracerProvider;
 use opentelemetry_otlp::{Protocol, WithExportConfig};
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use std::{
+    net::{Ipv4Addr, SocketAddrV4},
     sync::Arc,
     time::{Duration, Instant},
 };
+
+#[derive(Clone, Debug)]
+struct HttpConfig {
+    path: String,
+    port: u16,
+}
+
+impl HttpConfig {
+    fn new(path: String, port: u16) -> Result<Self, &'static str> {
+        if port == 0 {
+            return Err("MCP_LENS_PORT must be positive");
+        }
+        if path == "/health"
+            || !path.starts_with('/')
+            || !path[1..].split('/').all(|segment| {
+                !segment.is_empty()
+                    && segment != "."
+                    && segment != ".."
+                    && segment.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+                    })
+            })
+        {
+            return Err(
+                "MCP_LENS_PATH must be an absolute static route distinct from / and /health",
+            );
+        }
+        Ok(Self { path, port })
+    }
+
+    fn from_env() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let path = match std::env::var("MCP_LENS_PATH") {
+            Ok(value) => value,
+            Err(std::env::VarError::NotPresent) => "/mcp".into(),
+            Err(error) => return Err(error.into()),
+        };
+        let port = match std::env::var("MCP_LENS_PORT") {
+            Ok(value) => value.parse()?,
+            Err(std::env::VarError::NotPresent) => 8080,
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Self::new(path, port)?)
+    }
+
+    fn bind_address(&self) -> SocketAddrV4 {
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.port)
+    }
+
+    fn allows_host(&self, host: &str) -> bool {
+        host == format!("127.0.0.1:{}", self.port)
+            || host.eq_ignore_ascii_case(&format!("localhost:{}", self.port))
+            || (self.port == 80 && (host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost")))
+    }
+}
 
 #[derive(Clone)]
 struct GatewayState {
     store: Arc<SqliteStore>,
     rate_microusd: Option<i64>,
     broker: BrokerConfig,
+    http: HttpConfig,
 }
 
-async fn local_host(request: Request, next: Next) -> Response {
+async fn local_host(State(config): State<HttpConfig>, request: Request, next: Next) -> Response {
     use axum::response::IntoResponse;
     let allowed = request
         .headers()
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|host| matches!(host, "127.0.0.1:8080" | "localhost:8080"));
+        .is_some_and(|host| config.allows_host(host));
     if allowed {
         next.run(request).await
     } else {
@@ -62,20 +118,22 @@ async fn observe(State(state): State<GatewayState>, request: Request, next: Next
 
 fn build_app(state: GatewayState) -> Router {
     let service = mcp_lens_core::protocol::streamable_http(state.broker.clone());
+    let http = state.http.clone();
     let mcp = Router::new()
-        .route_service("/mcp", service)
+        .route_service(&http.path, service)
         .route_layer(middleware::from_fn_with_state(state.clone(), observe));
     Router::new()
         .route("/", get(dashboard))
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .with_state(state)
         .merge(mcp)
-        .layer(middleware::from_fn(local_host))
+        .layer(middleware::from_fn_with_state(http, local_host))
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     tracing_subscriber::fmt::init();
+    let http = HttpConfig::from_env()?;
     let path = std::env::var_os("MCP_LENS_DATABASE").unwrap_or_else(|| "mcp-lens.sqlite".into());
     let rate_microusd = match std::env::var("MCP_LENS_HTTP_RATE_MICROUSD") {
         Ok(value) => Some(compute_cost_microusd(1, value.parse()?).ok_or("rate exceeds i64")?),
@@ -114,6 +172,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .with_batch_exporter(exporter)
         .build();
     let state = GatewayState {
+        http: http.clone(),
         store: Arc::new(SqliteStore::open(path).await?),
         rate_microusd,
         broker: BrokerConfig {
@@ -123,8 +182,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         },
     };
     let app = build_app(state);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
-    tracing::info!("listening on http://127.0.0.1:8080");
+    let listener = tokio::net::TcpListener::bind(http.bind_address()).await?;
+    tracing::info!(address = %listener.local_addr()?, path = %http.path, "gateway listening");
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             if let Err(error) = tokio::signal::ctrl_c().await {

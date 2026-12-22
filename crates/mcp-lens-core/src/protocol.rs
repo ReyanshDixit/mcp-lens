@@ -611,3 +611,37 @@ pub fn streamable_http(
         StreamableHttpServerConfig::default(),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn hanging_request_expires_at_configured_deadline() {
+        let bound = Duration::from_millis(73);
+        let (sender, mut receiver) = mpsc::channel(1);
+        let session = DownstreamSession {
+            sender,
+            shutdown: None,
+            next_id: AtomicI64::new(1),
+            timeout: bound,
+        };
+        let task = tokio::spawn(async move {
+            let request = receiver.recv().await.unwrap();
+            std::future::pending::<()>().await;
+            drop(request);
+        });
+        let start = tokio::time::Instant::now();
+        let error = session
+            .call(
+                ClientRequest::PingRequest(PingRequest::default()),
+                RequestId::Number(7),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(tokio::time::Instant::now() - start, bound);
+        assert_eq!(error.code, ErrorCode(-32001));
+        assert_eq!(error.message, "Downstream request timed out");
+        task.abort();
+    }
+}
