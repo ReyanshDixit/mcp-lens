@@ -19,6 +19,7 @@ futures.workspace = true
 http.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
+uuid.workspace = true
 sse-stream.workspace = true
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true

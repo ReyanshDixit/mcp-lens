@@ -1,0 +1,461 @@
+use crate::pricing::{CostAnnotation, CostSource, PricingError, PricingModel, compute_cost};
+use async_trait::async_trait;
+use http::HeaderMap;
+use rmcp::model::{ErrorData, RequestMetaObject, ServerResult};
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use thiserror::Error;
+use tokio::{
+    sync::{Mutex, watch},
+    time::timeout,
+};
+
+const OBSERVABILITY_DEADLINE: Duration = Duration::from_millis(100);
+const ZERO_MODEL: PricingModel = PricingModel::Fixed {
+    cost_micro_cents: 0,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallerIdentity {
+    pub subject: String,
+    pub email: Option<String>,
+    pub role: Option<String>,
+}
+
+impl CallerIdentity {
+    pub fn extract(identity: Option<&Value>, headers: Option<&HeaderMap>) -> Self {
+        if let Some(object) = identity.and_then(Value::as_object) {
+            let field = |name: &str| object.get(name).and_then(Value::as_str).map(str::to_owned);
+            return Self {
+                subject: field("subject")
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| "anonymous".into()),
+                email: field("email"),
+                role: field("role"),
+            };
+        }
+        let field = |name: &str| {
+            headers
+                .and_then(|headers| headers.get(name))
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+        Self {
+            subject: field("x-caller-subject")
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| "anonymous".into()),
+            email: field("x-caller-email"),
+            role: field("x-caller-role"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallStatus {
+    Ok,
+    Error,
+    Timeout,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CostEvent {
+    pub tool_call_id: String,
+    pub server_name: String,
+    pub tool_name: String,
+    pub caller: CallerIdentity,
+    pub pricing_model: Option<PricingModel>,
+    pub cost_source: CostSource,
+    pub cost_micro_cents: i64,
+    pub timestamp: i64,
+    pub latency_ms: u64,
+    pub status: CallStatus,
+    pub tenant_id: String,
+}
+
+#[derive(Debug, Error)]
+pub enum CostError {
+    #[error("pricing configuration error: {0}")]
+    PricingConfig(String),
+    #[error("cost sink error: {0}")]
+    Sink(String),
+}
+
+#[async_trait]
+pub trait CostSink: Send + Sync {
+    async fn record(&self, event: CostEvent) -> Result<(), CostError>;
+}
+
+#[async_trait]
+pub trait PricingConfigSource: Send + Sync {
+    async fn resolve(&self, server_name: &str) -> Result<Option<PricingModel>, CostError>;
+}
+
+pub struct InMemoryPricingConfigSource {
+    models: HashMap<String, PricingModel>,
+}
+
+impl InMemoryPricingConfigSource {
+    pub fn new(models: HashMap<String, PricingModel>) -> Self {
+        Self { models }
+    }
+}
+
+#[async_trait]
+impl PricingConfigSource for InMemoryPricingConfigSource {
+    async fn resolve(&self, server_name: &str) -> Result<Option<PricingModel>, CostError> {
+        Ok(self.models.get(server_name).cloned())
+    }
+}
+
+pub struct InMemoryCostSink {
+    events: Mutex<Vec<CostEvent>>,
+    recorded: watch::Sender<usize>,
+}
+
+impl Default for InMemoryCostSink {
+    fn default() -> Self {
+        Self {
+            events: Mutex::new(Vec::new()),
+            recorded: watch::channel(0).0,
+        }
+    }
+}
+
+impl InMemoryCostSink {
+    pub async fn events(&self) -> Vec<CostEvent> {
+        self.events.lock().await.clone()
+    }
+
+    pub async fn wait_for_count(&self, count: usize) -> Result<(), CostError> {
+        let mut recorded = self.recorded.subscribe();
+        loop {
+            if *recorded.borrow_and_update() >= count {
+                return Ok(());
+            }
+            recorded
+                .changed()
+                .await
+                .map_err(|_| CostError::Sink("recording channel closed".into()))?;
+        }
+    }
+}
+
+#[async_trait]
+impl CostSink for InMemoryCostSink {
+    async fn record(&self, event: CostEvent) -> Result<(), CostError> {
+        let mut events = self.events.lock().await;
+        events.push(event);
+        self.recorded.send_replace(events.len());
+        Ok(())
+    }
+}
+
+pub struct TracingCostSink;
+
+#[async_trait]
+impl CostSink for TracingCostSink {
+    async fn record(&self, event: CostEvent) -> Result<(), CostError> {
+        tracing::info!(?event, "MCP tool cost event");
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct CostAttributor {
+    server_name: Arc<str>,
+    pricing: Arc<dyn PricingConfigSource>,
+    sink: Arc<dyn CostSink>,
+    pending: Arc<watch::Sender<usize>>,
+}
+
+pub(crate) struct CostCall {
+    tool_call_id: String,
+    tool_name: String,
+    caller: CallerIdentity,
+}
+
+struct Observation {
+    call: CostCall,
+    annotation: CostAnnotation,
+    start: SystemTime,
+    end: SystemTime,
+    status: CallStatus,
+}
+
+struct InFlight(Arc<watch::Sender<usize>>);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count -= 1);
+    }
+}
+
+fn epoch_millis(time: SystemTime) -> Result<i64, PricingError> {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => i64::try_from(duration.as_millis()).map_err(|_| PricingError::Overflow),
+        Err(error) => i64::try_from(error.duration().as_millis())
+            .map(|value| -value)
+            .map_err(|_| PricingError::Overflow),
+    }
+}
+
+fn span_duration_ms(start: SystemTime, end: SystemTime) -> Result<u64, PricingError> {
+    match end.duration_since(start) {
+        Ok(duration) => u64::try_from(duration.as_millis()).map_err(|_| PricingError::Overflow),
+        Err(error) => match i64::try_from(error.duration().as_millis()) {
+            Ok(value) => Err(PricingError::NegativeDuration(-value.max(1))),
+            Err(_) => Err(PricingError::Overflow),
+        },
+    }
+}
+
+impl CostAttributor {
+    pub fn new(
+        server_name: impl Into<Arc<str>>,
+        pricing: Arc<dyn PricingConfigSource>,
+        sink: Arc<dyn CostSink>,
+    ) -> Self {
+        Self {
+            server_name: server_name.into(),
+            pricing,
+            sink,
+            pending: Arc::new(watch::channel(0).0),
+        }
+    }
+
+    pub fn transient(server_name: impl Into<Arc<str>>) -> Self {
+        let server_name = server_name.into();
+        let pricing = InMemoryPricingConfigSource::new(HashMap::from([(
+            server_name.to_string(),
+            ZERO_MODEL,
+        )]));
+        Self::new(server_name, Arc::new(pricing), Arc::new(TracingCostSink))
+    }
+
+    pub(crate) fn begin(
+        &self,
+        tool_name: &str,
+        meta: &RequestMetaObject,
+        headers: Option<&HeaderMap>,
+    ) -> CostCall {
+        CostCall {
+            tool_call_id: uuid::Uuid::new_v4().to_string(),
+            tool_name: tool_name.into(),
+            caller: CallerIdentity::extract(meta.get("identity"), headers),
+        }
+    }
+
+    pub(crate) fn submit(
+        &self,
+        call: CostCall,
+        result: &Result<ServerResult, ErrorData>,
+        start: SystemTime,
+        end: SystemTime,
+    ) {
+        let (cost, status) = match result {
+            Ok(ServerResult::CallToolResult(result)) => (
+                result.meta.as_ref().and_then(|meta| meta.get("cost")),
+                if result.is_error == Some(true) {
+                    CallStatus::Error
+                } else {
+                    CallStatus::Ok
+                },
+            ),
+            Ok(ServerResult::InputRequiredResult(result)) => (
+                result.meta.as_ref().and_then(|meta| meta.get("cost")),
+                CallStatus::Ok,
+            ),
+            Ok(ServerResult::CreateTaskResult(result)) => (
+                result.meta.as_ref().and_then(|meta| meta.get("cost")),
+                CallStatus::Ok,
+            ),
+            Ok(ServerResult::CustomResult(result)) => (
+                result.0.get("_meta").and_then(|meta| meta.get("cost")),
+                CallStatus::Ok,
+            ),
+            Ok(_) => (None, CallStatus::Ok),
+            Err(error)
+                if error.code.0 == -32001
+                    && error.message == "Downstream request timed out"
+                    && error.data.is_none() =>
+            {
+                (None, CallStatus::Timeout)
+            }
+            Err(_) => (None, CallStatus::Error),
+        };
+        let annotation = CostAnnotation::parse(cost, &self.server_name, &call.tool_name);
+        let observation = Observation {
+            call,
+            annotation,
+            start,
+            end,
+            status,
+        };
+        self.pending.send_modify(|count| *count += 1);
+        let flight = InFlight(self.pending.clone());
+        let attributor = self.clone();
+        tokio::spawn(async move {
+            let _flight = flight;
+            attributor.record_observation(observation).await;
+        });
+    }
+
+    pub async fn drain(&self) {
+        let mut pending = self.pending.subscribe();
+        while *pending.borrow_and_update() != 0 {
+            if pending.changed().await.is_err() {
+                break;
+            }
+        }
+    }
+
+    async fn record_observation(&self, observation: Observation) {
+        let Observation {
+            call,
+            annotation,
+            start,
+            end,
+            status,
+        } = observation;
+        let model = match timeout(
+            OBSERVABILITY_DEADLINE,
+            self.pricing.resolve(&self.server_name),
+        )
+        .await
+        {
+            Ok(Ok(Some(model))) => model,
+            Ok(Ok(None)) => {
+                tracing::warn!(server_name = %self.server_name, tool_name = %call.tool_name, "no pricing model configured; using zero fixed rate");
+                ZERO_MODEL
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(server_name = %self.server_name, tool_name = %call.tool_name, %error, "pricing source failed; using zero fixed rate");
+                ZERO_MODEL
+            }
+            Err(_) => {
+                tracing::warn!(server_name = %self.server_name, tool_name = %call.tool_name, "pricing source timed out; using zero fixed rate");
+                ZERO_MODEL
+            }
+        };
+        let latency = span_duration_ms(start, end);
+        let timestamp = epoch_millis(end);
+        let computed = latency.as_ref().map_err(Clone::clone).and_then(|latency| {
+            timestamp.as_ref().map_err(Clone::clone)?;
+            compute_cost(&model, Some(&annotation), *latency, &call.tool_name)
+        });
+        let (cost_micro_cents, cost_source, pricing_model) = match computed {
+            Ok(cost) => cost,
+            Err(error) => {
+                tracing::warn!(server_name = %self.server_name, tool_name = %call.tool_name, %error, "cost computation failed; recording zero cost");
+                (0, CostSource::PricingModel, Some(model))
+            }
+        };
+        let event = CostEvent {
+            tool_call_id: call.tool_call_id,
+            server_name: self.server_name.to_string(),
+            tool_name: call.tool_name,
+            caller: call.caller,
+            pricing_model,
+            cost_source,
+            cost_micro_cents,
+            timestamp: timestamp.unwrap_or(0),
+            latency_ms: latency.unwrap_or(0),
+            status,
+            tenant_id: "default".into(),
+        };
+        match timeout(OBSERVABILITY_DEADLINE, self.sink.record(event.clone())).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(server_name = %event.server_name, tool_name = %event.tool_name, tool_call_id = %event.tool_call_id, %error, "cost sink rejected event")
+            }
+            Err(_) => {
+                tracing::warn!(server_name = %event.server_name, tool_name = %event.tool_name, tool_call_id = %event.tool_call_id, "cost sink timed out")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn identity_precedence_and_missing_fields() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-caller-subject", "header-subject".parse().unwrap());
+        headers.insert("x-caller-email", "header@example.test".parse().unwrap());
+        headers.insert("x-caller-role", "header-role".parse().unwrap());
+        assert_eq!(
+            CallerIdentity::extract(None, None),
+            CallerIdentity {
+                subject: "anonymous".into(),
+                email: None,
+                role: None
+            }
+        );
+        assert_eq!(
+            CallerIdentity::extract(None, Some(&headers)).subject,
+            "header-subject"
+        );
+        assert_eq!(
+            CallerIdentity::extract(
+                Some(&json!({"subject":"","email":"meta@example.test"})),
+                Some(&headers)
+            ),
+            CallerIdentity {
+                subject: "anonymous".into(),
+                email: Some("meta@example.test".into()),
+                role: None
+            }
+        );
+        assert_eq!(
+            CallerIdentity::extract(
+                Some(&json!({"subject":"meta-subject","role":"reader"})),
+                Some(&headers)
+            )
+            .subject,
+            "meta-subject"
+        );
+    }
+
+    #[tokio::test]
+    async fn fixed_event_timing_and_zero_cost_on_pricing_error() {
+        let sink = Arc::new(InMemoryCostSink::default());
+        let model = PricingModel::Token {
+            prompt_rate_per_million_micro_cents: 1,
+            completion_rate_per_million_micro_cents: 1,
+        };
+        let source = Arc::new(InMemoryPricingConfigSource::new(HashMap::from([(
+            "server".into(),
+            model.clone(),
+        )])));
+        let attributor = CostAttributor::new("server", source, sink.clone());
+        let start = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let end = start + Duration::from_millis(5001);
+        let call = attributor.begin("echo", &RequestMetaObject::new(), None);
+        attributor.submit(call, &Ok(ServerResult::empty(())), start, end);
+        attributor.drain().await;
+        let events = sink.events().await;
+        assert_eq!(events.len(), 1);
+        let event = &events[0];
+        assert_eq!(event.timestamp, 1_700_000_005_001);
+        assert_eq!(event.latency_ms, 5001);
+        assert_eq!(event.caller.subject, "anonymous");
+        assert_eq!(event.cost_micro_cents, 0);
+        assert_eq!(event.cost_source, CostSource::PricingModel);
+        assert_eq!(event.pricing_model, Some(model));
+        assert_eq!(event.tenant_id, "default");
+        assert_eq!(event.status, CallStatus::Ok);
+        assert_eq!(
+            uuid::Uuid::parse_str(&event.tool_call_id)
+                .unwrap()
+                .get_version_num(),
+            4
+        );
+    }
+}

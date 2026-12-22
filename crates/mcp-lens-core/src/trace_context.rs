@@ -42,6 +42,7 @@ pub fn parse_traceparent(value: &str) -> Option<SpanContext> {
 pub(crate) struct ToolSpan {
     span: opentelemetry_sdk::trace::Span,
     finished: bool,
+    started_at: SystemTime,
 }
 
 impl ToolSpan {
@@ -117,11 +118,18 @@ impl ToolSpan {
         Self {
             span,
             finished: false,
+            started_at: start,
         }
     }
 
-    pub(crate) fn finish(self, result: &Result<ServerResult, ErrorData>) {
-        self.finish_at(result, SystemTime::now());
+    pub(crate) fn finish(
+        self,
+        result: &Result<ServerResult, ErrorData>,
+    ) -> (SystemTime, SystemTime) {
+        let start = self.started_at;
+        let end = SystemTime::now();
+        self.finish_at(result, end);
+        (start, end)
     }
 
     fn finish_at(mut self, result: &Result<ServerResult, ErrorData>, end: SystemTime) {
