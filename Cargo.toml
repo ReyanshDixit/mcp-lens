@@ -16,7 +16,7 @@ repository = "https://github.com/ReyanshDixit/mcp-lens"
 
 [workspace.dependencies]
 axum = "0.8"
-maud = "0.27"
+maud = "0.28"
 jiff = { version = "1.1", default-features = false, features = ["std"] }
 url = "2"
 percent-encoding = "2"
