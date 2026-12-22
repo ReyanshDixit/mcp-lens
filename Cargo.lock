@@ -906,6 +906,7 @@ dependencies = [
  "mcp-lens-storage-sqlite",
  "mcp-lens-ui",
  "tokio",
+ "tower",
  "tracing",
  "tracing-subscriber",
 ]
