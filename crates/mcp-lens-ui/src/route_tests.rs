@@ -553,3 +553,45 @@ async fn trace_filter_pagination_and_links_use_cost_event_rows() {
     let (_, missing) = get(&app, "/calls?trace=missing").await;
     assert!(missing.contains("No tool calls match these filters"));
 }
+
+#[tokio::test]
+async fn summary_range_indicator_tracks_default_and_explicit_queries() {
+    let app = router(UiState {
+        store: store().await,
+    });
+    let (status, default) = get(&app, "/").await;
+    assert_eq!(status, StatusCode::OK);
+    let field = |name: &str| -> i64 {
+        let marker = format!("name=\"{name}\" value=\"");
+        default
+            .split_once(&marker)
+            .unwrap()
+            .1
+            .split_once('"')
+            .unwrap()
+            .0
+            .parse()
+            .unwrap()
+    };
+    let (from, to) = (field("from"), field("to"));
+    assert_eq!(to - from, 86_400_000);
+    assert!(default.contains(&format!(
+        "<p class=\"muted\">Last 24 hours: {} to {} UTC</p>",
+        crate::format::format_timestamp_ms(from),
+        crate::format::format_timestamp_ms(to)
+    )));
+    let (status, explicit) = get(&app, &range("/")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        explicit.contains("<p class=\"muted\">2023-11-14 22:13:20 to 2023-11-14 22:13:30 UTC</p>")
+    );
+    assert!(!explicit.contains("<p class=\"muted\">Last 24 hours: "));
+    let (status, changed) = get(&app, &format!("/?from={}&to={}", NOW + 4000, NOW + 5000)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        changed.contains("<p class=\"muted\">2023-11-14 22:13:24 to 2023-11-14 22:13:25 UTC</p>")
+    );
+    assert!(
+        !changed.contains("<p class=\"muted\">2023-11-14 22:13:20 to 2023-11-14 22:13:30 UTC</p>")
+    );
+}
