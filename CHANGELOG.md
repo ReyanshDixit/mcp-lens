@@ -4,9 +4,9 @@ All notable changes to mcp-lens will be documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-Historical 0.1.0 through 0.3.0 entries describe the merged phase milestones,
-not retroactively published tags or releases. The 0.4.0 entry describes the
-Phase 4 implementation; a release is published only by tagging the matching version.
+Historical 0.1.0 through 0.4.0 entries describe the merged phase milestones,
+not retroactively published tags or releases. The 0.5.0 entry describes the
+Phase 5 implementation; a release is published only by tagging the matching version.
 
 ## [Unreleased]
 
@@ -27,6 +27,19 @@ Phase 4 implementation; a release is published only by tagging the matching vers
 
 - Upgrade the SQLite dependency chain to address RUSTSEC-2026-0459 and
   disable unused chrono support to remove RUSTSEC-2026-0543.
+
+## [0.5.0] - 2026-12-22
+
+### Added
+
+- Server-rendered summary, filtered call list, call detail with local trace
+  hierarchy, server configuration and cost breakdown pages.
+- Two storage read extensions for aggregate metrics and unique call lookup.
+- Escaped Maud templates, time-range forms, pagination and UTC/USD formatting.
+
+### Changed
+
+- Mount dashboard on the existing listener and reject conflicting MCP paths.
 
 ## [0.4.0] - 2026-12-22
 

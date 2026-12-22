@@ -1124,7 +1124,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-lens-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -1144,7 +1144,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-lens-gateway"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1165,7 +1165,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-lens-storage-sqlite"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "mcp-lens-core",
@@ -1181,10 +1181,22 @@ dependencies = [
 
 [[package]]
 name = "mcp-lens-ui"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
+ "axum",
+ "jiff",
  "maud",
  "mcp-lens-core",
+ "mcp-lens-storage-sqlite",
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+ "url",
 ]
 
 [[package]]

@@ -5,7 +5,7 @@ use axum::{
     extract::{Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
-    response::{Html, Response},
+    response::Response,
     routing::get,
 };
 use mcp_lens_core::operations::Operations;
@@ -38,8 +38,9 @@ impl HttpConfig {
         }
         if matches!(
             path.as_str(),
-            "/health" | "/healthz" | "/readyz" | "/metrics"
-        ) || !path.starts_with('/')
+            "/" | "/health" | "/healthz" | "/readyz" | "/metrics" | "/calls" | "/servers" | "/cost"
+        ) || path.starts_with("/calls/")
+            || !path.starts_with('/')
             || !path[1..].split('/').all(|segment| {
                 !segment.is_empty()
                     && segment != "."
@@ -50,7 +51,7 @@ impl HttpConfig {
             })
         {
             return Err(
-                "MCP_LENS_PATH must be an absolute static route distinct from operational endpoints",
+                "MCP_LENS_PATH must be an absolute static route distinct from dashboard and operational endpoints",
             );
         }
         Ok(Self {
@@ -116,14 +117,6 @@ async fn local_host(State(config): State<HttpConfig>, request: Request, next: Ne
     }
 }
 
-async fn dashboard(State(state): State<GatewayState>) -> Result<Html<String>, StatusCode> {
-    let summary = state.store.summary().await.map_err(|error| {
-        tracing::error!(%error, "failed to read request summary");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-    Ok(Html(mcp_lens_ui::dashboard(&summary).into_string()))
-}
-
 async fn observe(State(state): State<GatewayState>, request: Request, next: Next) -> Response {
     let method = request.method().to_string();
     let started = Instant::now();
@@ -166,11 +159,14 @@ fn build_operational_app(
     let mcp = Router::new()
         .route_service(&http.path, service)
         .route_layer(middleware::from_fn_with_state(state.clone(), observe));
+    let ui = mcp_lens_ui::router(mcp_lens_ui::UiState {
+        store: state.store.clone(),
+    });
     Router::new()
-        .route("/", get(dashboard))
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .with_state(state)
         .merge(mcp)
+        .merge(ui)
         .merge(operational::router(readiness))
         .layer(middleware::from_fn_with_state(http, local_host))
 }
@@ -284,3 +280,6 @@ mod operational_tests;
 
 #[cfg(test)]
 mod persistence_tests;
+
+#[cfg(test)]
+mod ui_tests;

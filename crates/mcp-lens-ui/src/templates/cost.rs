@@ -1,0 +1,60 @@
+use super::{
+    layout::{empty, page},
+    summary::{range_fields, range_indicator},
+};
+use crate::{format::format_micro_cents_to_usd, routes::TimeRange};
+use maud::{Markup, html};
+use std::collections::BTreeSet;
+
+fn table(title: &str, label: &str, rows: &[(String, i64)], total: i64) -> Markup {
+    html! {
+        h2 { (title) }
+        @if rows.is_empty() {
+            (empty("No costs recorded in this time range"))
+            p { "Total: " (format_micro_cents_to_usd(total)) }
+        } @else {
+            div class="table-wrap" {
+                table {
+                    thead { tr { th { (label) } th class="num" { "Cost (USD)" } } }
+                    tbody {
+                        @for (key,cost) in rows {
+                            tr { td { (key) } td class="num" { (format_micro_cents_to_usd(*cost)) } }
+                        }
+                    }
+                    tfoot { tr { td { "Total" } td class="num" { (format_micro_cents_to_usd(total)) } } }
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn render(
+    range: TimeRange,
+    options: &BTreeSet<String>,
+    selected: Option<&str>,
+    breakdowns: [&[(String, i64)]; 3],
+    totals: [i64; 3],
+) -> Markup {
+    page(
+        "Cost",
+        html! {
+            h1 { "Cost breakdown" }
+            (range_indicator(range))
+            form class="form" method="get" action="/cost" {
+                (range_fields(range))
+                label { "Tool breakdown server" select name="server" {
+                    @if options.is_empty() { option value="" { "No servers" } }
+                    @for server in options {
+                        option value=(server) selected[Some(server.as_str()) == selected] { (server) }
+                    }
+                } }
+                button type="submit" { "Apply filters" }
+                a href="/cost" { "Last 24 hours" }
+            }
+            (table("By server","Server",breakdowns[0],totals[0]))
+            @if let Some(server) = selected { p class="muted" { "Tools for server: " (server) } }
+            (table("By tool","Tool",breakdowns[1],totals[1]))
+            (table("By caller","Caller",breakdowns[2],totals[2]))
+        },
+    )
+}
