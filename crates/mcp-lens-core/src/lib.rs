@@ -53,10 +53,29 @@ pub struct Summary {
 #[error("storage operation failed: {0}")]
 pub struct StorageError(#[source] pub Box<dyn std::error::Error + Send + Sync>);
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MetricsSummary {
+    pub total_calls: u64,
+    pub total_cost_micro_cents: i64,
+    pub p95_latency_ms: u64,
+    pub failure_count: u64,
+    pub timeout_count: u64,
+}
+
 #[async_trait]
 pub trait SpanStore: Send + Sync {
     async fn record(&self, span: &RequestSpan) -> Result<(), StorageError>;
     async fn summary(&self) -> Result<Summary, StorageError>;
+    async fn metrics_summary(
+        &self,
+        tenant_id: &str,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<MetricsSummary, StorageError>;
+    async fn get_cost_event(
+        &self,
+        tool_call_id: &str,
+    ) -> Result<Option<cost::CostEvent>, StorageError>;
 }
 
 pub fn compute_cost_microusd(units: u64, rate_microusd: u64) -> Option<i64> {

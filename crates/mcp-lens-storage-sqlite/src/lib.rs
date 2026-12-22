@@ -1,10 +1,15 @@
 mod costs;
 mod spans;
-pub use costs::{CostEventFilter, ServerConfig, SqliteCostSink, SqlitePricingConfigSource, Tenant};
+pub use costs::{
+    CostEventFilter, CostEventSelection, ServerConfig, SqliteCostSink, SqlitePricingConfigSource,
+    Tenant,
+};
 pub use spans::{SpanRecord, SqliteSpanExporter};
 
 use async_trait::async_trait;
-use mcp_lens_core::{RequestSpan, SpanStore, StorageError, Summary};
+use mcp_lens_core::{
+    MetricsSummary, RequestSpan, SpanStore, StorageError, Summary, cost::CostEvent,
+};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{SqlitePool, migrate::Migrator};
 use std::{
@@ -171,6 +176,44 @@ impl SpanStore for SqliteStore {
             cost_microusd: row.cost_microusd,
         })
     }
+
+    async fn metrics_summary(
+        &self,
+        tenant_id: &str,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<MetricsSummary, StorageError> {
+        let row = sqlx::query!(
+            "WITH filtered AS (
+                SELECT cost_micro_cents, latency_ms, status FROM cost_events
+                WHERE tenant_id = ? AND timestamp BETWEEN ? AND ?
+            ), aggregated AS (
+                SELECT COUNT(*) AS calls, SUM(cost_micro_cents) AS cost,
+                    AVG(latency_ms) AS average_latency,
+                    SUM(status <> 'ok') AS failures, SUM(status = 'timeout') AS timeouts
+                FROM filtered
+            )
+            SELECT calls AS \"total_calls!: i64\", COALESCE(cost,0) AS \"total_cost!: i64\",
+                CASE WHEN average_latency IS NULL THEN 0 ELSE COALESCE((
+                    SELECT latency_ms FROM filtered ORDER BY latency_ms LIMIT 1
+                    OFFSET (SELECT calls * 95 / 100 FROM aggregated)
+                ),0) END AS \"p95!: i64\",
+                COALESCE(failures,0) AS \"failures!: i64\", COALESCE(timeouts,0) AS \"timeouts!: i64\"
+            FROM aggregated",
+            tenant_id, from_ms, to_ms
+        ).fetch_one(&self.pool).await.map_err(storage_error)?;
+        Ok(MetricsSummary {
+            total_calls: u64::try_from(row.total_calls).map_err(storage_error)?,
+            total_cost_micro_cents: row.total_cost,
+            p95_latency_ms: u64::try_from(row.p95).map_err(storage_error)?,
+            failure_count: u64::try_from(row.failures).map_err(storage_error)?,
+            timeout_count: u64::try_from(row.timeouts).map_err(storage_error)?,
+        })
+    }
+
+    async fn get_cost_event(&self, tool_call_id: &str) -> Result<Option<CostEvent>, StorageError> {
+        costs::get_cost_event(self, tool_call_id).await
+    }
 }
 
 #[cfg(test)]
@@ -199,3 +242,6 @@ mod tests {
 
 #[cfg(test)]
 mod phase4_tests;
+
+#[cfg(test)]
+mod dashboard_tests;

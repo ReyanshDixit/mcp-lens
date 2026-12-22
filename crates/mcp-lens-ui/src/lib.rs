@@ -1,28 +1,39 @@
-use maud::{DOCTYPE, Markup, html};
-use mcp_lens_core::Summary;
+mod format;
+mod routes;
+mod templates;
 
-pub fn dashboard(summary: &Summary) -> Markup {
+use axum::{Router, routing::get};
+use maud::{Markup, html};
+use mcp_lens_core::Summary;
+use mcp_lens_storage_sqlite::SqliteStore;
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub struct UiState {
+    pub store: Arc<SqliteStore>,
+}
+
+pub fn router(state: UiState) -> Router {
+    Router::new()
+        .route("/", get(routes::summary))
+        .route("/calls", get(routes::calls))
+        .route("/calls/{tool_call_id}", get(routes::call_detail))
+        .route("/servers", get(routes::servers))
+        .route("/cost", get(routes::cost))
+        .with_state(state)
+}
+
+fn dashboard(summary: &Summary) -> Markup {
     html! {
-        (DOCTYPE)
-        html lang="en" {
-            head {
-                meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
-                title { "mcp-lens" }
+        details {
+            summary { "Legacy HTTP request summary (all time)" }
+            dl {
+                dt { "Requests" } dd { (summary.requests) }
+                dt { "HTTP errors" } dd { (summary.http_errors) }
+                dt { "Requests with attributed cost" } dd { (summary.attributed_requests) }
+                dt { "Attributed cost (micro-USD)" } dd { (summary.cost_microusd) }
             }
-            body {
-                main {
-                    h1 { "mcp-lens" }
-                    h2 { "MCP HTTP request summary" }
-                    dl {
-                        dt { "Requests" } dd { (summary.requests) }
-                        dt { "HTTP errors" } dd { (summary.http_errors) }
-                        dt { "Requests with attributed cost" } dd { (summary.attributed_requests) }
-                        dt { "Attributed cost (micro-USD)" } dd { (summary.cost_microusd) }
-                    }
-                    p { "Counts describe HTTP requests, not individual tool calls. Unpriced requests are excluded from attributed cost." }
-                }
-            }
+            p { "Counts describe HTTP requests, not individual tool calls. Unpriced requests are excluded from attributed cost." }
         }
     }
 }
@@ -42,3 +53,6 @@ mod tests {
         assert!(page.contains("Unpriced requests"));
     }
 }
+
+#[cfg(test)]
+mod route_tests;

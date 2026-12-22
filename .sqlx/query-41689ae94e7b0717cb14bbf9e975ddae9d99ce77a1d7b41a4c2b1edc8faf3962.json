@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT tool_call_id, tenant_id, trace_id, span_id, server_name, tool_name, caller_subject, caller_email, caller_role, pricing_model_json, cost_source, cost_micro_cents, latency_ms, status, timestamp FROM cost_events WHERE tenant_id = ? AND (? IS NULL OR server_name = ?) AND (? IS NULL OR tool_name = ?) AND (? IS NULL OR status = ?) AND (? IS NULL OR timestamp >= ?) AND (? IS NULL OR timestamp <= ?) ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?",
+  "query": "SELECT tool_call_id, tenant_id, trace_id, span_id, server_name, tool_name, caller_subject, caller_email, caller_role, pricing_model_json, cost_source, cost_micro_cents, latency_ms, status, timestamp FROM cost_events WHERE tenant_id = ? AND (? IS NULL OR server_name = ?) AND (? IS NULL OR tool_name = ?) AND (? IS NULL OR status = ?) AND (? IS NULL OR timestamp >= ?) AND (? IS NULL OR timestamp <= ?) AND (? IS NULL OR trace_id = ?) ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?",
   "describe": {
     "columns": [
       {
@@ -170,7 +170,7 @@
       }
     ],
     "parameters": {
-      "Right": 13
+      "Right": 15
     },
     "nullable": [
       false,
@@ -190,5 +190,5 @@
       false
     ]
   },
-  "hash": "210bd2745fadce1a1f14a44b236d0c5ee45a0a4642ed0ec9159b8867e07c7385"
+  "hash": "41689ae94e7b0717cb14bbf9e975ddae9d99ce77a1d7b41a4c2b1edc8faf3962"
 }

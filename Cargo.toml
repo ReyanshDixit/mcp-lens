@@ -8,7 +8,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
@@ -17,6 +17,9 @@ repository = "https://github.com/ReyanshDixit/mcp-lens"
 [workspace.dependencies]
 axum = "0.8"
 maud = "0.27"
+jiff = { version = "1.1", default-features = false, features = ["std"] }
+url = "2"
+percent-encoding = "2"
 rmcp = { version = "3.16", default-features = false, features = ["base64", "macros", "skill-digest", "server", "client", "transport-io", "transport-child-process", "transport-streamable-http-server", "transport-streamable-http-client-reqwest"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "process", "sync", "time", "io-util"] }

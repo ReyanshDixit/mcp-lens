@@ -197,6 +197,21 @@ pub struct CostEventFilter {
     pub to_timestamp: Option<i64>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct CostEventSelection {
+    pub filter: CostEventFilter,
+    pub trace_id: Option<String>,
+}
+
+impl From<CostEventFilter> for CostEventSelection {
+    fn from(filter: CostEventFilter) -> Self {
+        Self {
+            filter,
+            trace_id: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tenant {
     pub id: String,
@@ -213,6 +228,72 @@ pub struct ServerConfig {
     pub url: Option<String>,
     pub pricing_model_id: Option<String>,
     pub enabled: bool,
+}
+
+struct CostEventRow {
+    tool_call_id: String,
+    tenant_id: String,
+    trace_id: String,
+    span_id: String,
+    server_name: String,
+    tool_name: String,
+    caller_subject: String,
+    caller_email: Option<String>,
+    caller_role: Option<String>,
+    pricing_model_json: Option<String>,
+    cost_source: String,
+    cost_micro_cents: i64,
+    latency_ms: i64,
+    status: String,
+    timestamp: i64,
+}
+
+impl TryFrom<CostEventRow> for CostEvent {
+    type Error = StorageError;
+
+    fn try_from(row: CostEventRow) -> Result<Self, Self::Error> {
+        Ok(Self {
+            tool_call_id: row.tool_call_id,
+            tenant_id: row.tenant_id,
+            trace_id: Some(row.trace_id),
+            span_id: Some(row.span_id),
+            server_name: row.server_name,
+            tool_name: row.tool_name,
+            caller: CallerIdentity {
+                subject: row.caller_subject,
+                email: row.caller_email,
+                role: row.caller_role,
+            },
+            pricing_model: row
+                .pricing_model_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(storage_error)?,
+            cost_source: match row.cost_source.as_str() {
+                "annotation" => CostSource::Annotation,
+                "pricing_model" => CostSource::PricingModel,
+                _ => return Err(invalid("invalid cost source")),
+            },
+            cost_micro_cents: row.cost_micro_cents,
+            latency_ms: u64::try_from(row.latency_ms).map_err(storage_error)?,
+            status: match row.status.as_str() {
+                "ok" => CallStatus::Ok,
+                "error" => CallStatus::Error,
+                "timeout" => CallStatus::Timeout,
+                _ => return Err(invalid("invalid status")),
+            },
+            timestamp: row.timestamp,
+        })
+    }
+}
+
+pub(super) async fn get_cost_event(
+    store: &SqliteStore,
+    tool_call_id: &str,
+) -> Result<Option<CostEvent>, StorageError> {
+    sqlx::query_as!(CostEventRow, "SELECT tool_call_id, tenant_id, trace_id, span_id, server_name, tool_name, caller_subject, caller_email, caller_role, pricing_model_json, cost_source, cost_micro_cents, latency_ms, status, timestamp FROM cost_events WHERE tool_call_id = ?", tool_call_id)
+        .fetch_optional(&store.pool).await.map_err(storage_error)?.map(CostEvent::try_from).transpose()
 }
 
 impl SqliteStore {
@@ -242,57 +323,24 @@ impl SqliteStore {
     pub async fn list_cost_events(
         &self,
         tenant_id: &str,
-        filter: CostEventFilter,
+        selection: impl Into<CostEventSelection>,
         limit: i64,
         offset: i64,
     ) -> Result<(Vec<CostEvent>, i64), StorageError> {
         if limit < 0 || offset < 0 {
             return Err(invalid("limit and offset must be non-negative"));
         }
+        let CostEventSelection { filter, trace_id } = selection.into();
         let status = filter.status.map(status_text);
         let mut tx = self.pool.begin().await.map_err(storage_error)?;
-        let count = sqlx::query!("SELECT COUNT(*) AS \"count!: i64\" FROM cost_events WHERE tenant_id = ? AND (? IS NULL OR server_name = ?) AND (? IS NULL OR tool_name = ?) AND (? IS NULL OR status = ?) AND (? IS NULL OR timestamp >= ?) AND (? IS NULL OR timestamp <= ?)", tenant_id, filter.server_name, filter.server_name, filter.tool_name, filter.tool_name, status, status, filter.from_timestamp, filter.from_timestamp, filter.to_timestamp, filter.to_timestamp)
+        let count = sqlx::query!("SELECT COUNT(*) AS \"count!: i64\" FROM cost_events WHERE tenant_id = ? AND (? IS NULL OR server_name = ?) AND (? IS NULL OR tool_name = ?) AND (? IS NULL OR status = ?) AND (? IS NULL OR timestamp >= ?) AND (? IS NULL OR timestamp <= ?) AND (? IS NULL OR trace_id = ?)", tenant_id, filter.server_name, filter.server_name, filter.tool_name, filter.tool_name, status, status, filter.from_timestamp, filter.from_timestamp, filter.to_timestamp, filter.to_timestamp, trace_id, trace_id)
             .fetch_one(&mut *tx).await.map_err(storage_error)?.count;
-        let rows = sqlx::query!("SELECT tool_call_id, tenant_id, trace_id, span_id, server_name, tool_name, caller_subject, caller_email, caller_role, pricing_model_json, cost_source, cost_micro_cents, latency_ms, status, timestamp FROM cost_events WHERE tenant_id = ? AND (? IS NULL OR server_name = ?) AND (? IS NULL OR tool_name = ?) AND (? IS NULL OR status = ?) AND (? IS NULL OR timestamp >= ?) AND (? IS NULL OR timestamp <= ?) ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?", tenant_id, filter.server_name, filter.server_name, filter.tool_name, filter.tool_name, status, status, filter.from_timestamp, filter.from_timestamp, filter.to_timestamp, filter.to_timestamp, limit, offset)
+        let rows = sqlx::query_as!(CostEventRow, "SELECT tool_call_id, tenant_id, trace_id, span_id, server_name, tool_name, caller_subject, caller_email, caller_role, pricing_model_json, cost_source, cost_micro_cents, latency_ms, status, timestamp FROM cost_events WHERE tenant_id = ? AND (? IS NULL OR server_name = ?) AND (? IS NULL OR tool_name = ?) AND (? IS NULL OR status = ?) AND (? IS NULL OR timestamp >= ?) AND (? IS NULL OR timestamp <= ?) AND (? IS NULL OR trace_id = ?) ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?", tenant_id, filter.server_name, filter.server_name, filter.tool_name, filter.tool_name, status, status, filter.from_timestamp, filter.from_timestamp, filter.to_timestamp, filter.to_timestamp, trace_id, trace_id, limit, offset)
             .fetch_all(&mut *tx).await.map_err(storage_error)?;
         tx.commit().await.map_err(storage_error)?;
         let events = rows
             .into_iter()
-            .map(|row| {
-                Ok(CostEvent {
-                    tool_call_id: row.tool_call_id,
-                    tenant_id: row.tenant_id,
-                    trace_id: Some(row.trace_id),
-                    span_id: Some(row.span_id),
-                    server_name: row.server_name,
-                    tool_name: row.tool_name,
-                    caller: CallerIdentity {
-                        subject: row.caller_subject,
-                        email: row.caller_email,
-                        role: row.caller_role,
-                    },
-                    pricing_model: row
-                        .pricing_model_json
-                        .as_deref()
-                        .map(serde_json::from_str)
-                        .transpose()
-                        .map_err(storage_error)?,
-                    cost_source: match row.cost_source.as_str() {
-                        "annotation" => CostSource::Annotation,
-                        "pricing_model" => CostSource::PricingModel,
-                        _ => return Err(invalid("invalid cost source")),
-                    },
-                    cost_micro_cents: row.cost_micro_cents,
-                    latency_ms: u64::try_from(row.latency_ms).map_err(storage_error)?,
-                    status: match row.status.as_str() {
-                        "ok" => CallStatus::Ok,
-                        "error" => CallStatus::Error,
-                        "timeout" => CallStatus::Timeout,
-                        _ => return Err(invalid("invalid status")),
-                    },
-                    timestamp: row.timestamp,
-                })
-            })
+            .map(CostEvent::try_from)
             .collect::<Result<Vec<_>, StorageError>>()?;
         Ok((events, count))
     }

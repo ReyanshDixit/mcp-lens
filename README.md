@@ -4,7 +4,7 @@ Self-hosted MCP observability and cost attribution in a single Rust binary.
 
 ## Phase 1
 
-The workspace establishes a local Streamable HTTP MCP endpoint, SQLite-backed HTTP request telemetry, integer micro-USD attribution, and a server-rendered dashboard. Phase 2 adds the upstream MCP broker and per-tool OpenTelemetry spans. Phase 3 adds the independent tool-call cost event pipeline.
+mcp-lens is a self-hosted MCP gateway with SQLite-backed tool-call observability, integer micro-cent cost attribution, OpenTelemetry spans, and a server-rendered dashboard. Phase 5 displays the durable Phase 4 records on the same HTTP listener as the broker.
 
 | Crate | Responsibility |
 | --- | --- |
@@ -42,9 +42,9 @@ not an authentication or multi-tenant isolation mechanism. Phase 4 seeds the
 
 All tool-call costs are signed 64-bit integers in micro-cents, constrained to
 non-negative values: 1 USD = 100 cents = 100,000,000 (10^8) micro-cents.
-This is distinct from Phase 1's legacy HTTP-request micro-USD counters and
-is not included in the existing SQLite HTTP dashboard. Phase 3 supports USD
-only.
+This is distinct from Phase 1's legacy HTTP-request micro-USD counters, which
+are displayed separately as all-time HTTP telemetry, not tool-call costs.
+Currency support remains USD only.
 
 | Model | Example configuration | Calculation |
 | --- | --- | --- |
@@ -188,7 +188,7 @@ set them explicitly if you need different deployment values.
 
 | Environment variable | Default / purpose |
 | --- | --- |
-| `MCP_LENS_PATH` | `/mcp`; static MCP route, not an operational endpoint |
+| `MCP_LENS_PATH` | `/mcp`; static MCP route, not a dashboard or operational endpoint |
 | `MCP_LENS_PORT` | `8080`; TCP listener port |
 | `MCP_LENS_BIND_ADDR` | `127.0.0.1`; explicitly set `0.0.0.0` for container networking only behind an authenticated ingress |
 | `MCP_LENS_TIMEOUT_MS` | `30000`; downstream request deadline |
@@ -253,10 +253,12 @@ has an explicit refresh API but no admin endpoint in Phase 4. The environment
 still selects a single downstream; startup records its metadata in
 `server_config`. Phase 6 will supersede seeding with TOML loading.
 
-The dashboard read APIs are on `SqliteStore`: paginated cost events and count,
+The dashboard read APIs use `SqliteStore` for paginated cost events and count,
 inclusive timestamp range summaries by server/tool/caller, recent spans and
-trace hierarchy, tenants and servers. All cost and OTel timestamps use Unix
-epoch milliseconds; legacy HTTP records retain their original text timestamp.
+trace hierarchy, tenants and servers. The core `SpanStore` trait also exposes
+`metrics_summary` and `get_cost_event`; their SQLite implementation uses the
+existing schema. All cost and OTel timestamps use Unix epoch milliseconds;
+legacy HTTP records retain their original text timestamp.
 Query metadata in `.sqlx/` is generated from the migrated schema for offline
 compile-time SQL checks.
 
@@ -323,6 +325,37 @@ header matching the configured port. Inbound caller identity is asserted
 metadata; the proxy must strip untrusted identity headers and supply verified
 values where applicable. Do not expose raw logs containing caller details.
 
+## Dashboard (Phase 5)
+
+Open the gateway's own listener, normally `http://127.0.0.1:8080/`. The UI
+uses Maud server-rendered HTML and one embedded CSS stylesheet, with ordinary
+GET forms and links; no JavaScript or external resources. All views use
+the default tenant and UTC timestamps. The listener retains its Host validation.
+The UI has no built-in authentication: protect it behind the same authenticated
+TLS reverse proxy as the MCP endpoint. The call detail and server configuration
+pages may display caller contact details, downstream arguments, or URLs that
+contain secrets, so expose these views only to authorized operators.
+
+| Route | Content and parameters |
+| --- | --- |
+| `/` | Last 24 hours by default; override with inclusive `from` and `to` Unix epoch milliseconds. Shows total calls, USD cost, p95 latency, failures and timeouts, and the five highest-cost server/tool pairs. |
+| `/calls` | All retained calls newest first; exact `server`, `tool`, `trace` (trace ID), `status` (ok/error/timeout), optional `from` and `to`, 1-indexed `page`, `per_page` (default 50, maximum 200). |
+| `/calls/{tool_call_id}` | Complete cost observation and local trace hierarchy, including external-parent annotations and a link to other calls in the same trace. Unknown or retained-out IDs return HTTP 404. |
+| `/servers` | Persisted server configuration and default pricing model references, not live connectivity. |
+| `/cost` | Inclusive time-range cost breakdowns by server, tool and caller. `server` selects the tool breakdown, defaulting to the first server; server and caller totals cover all servers in the range. |
+
+The default MCP endpoint is `/mcp`. `MCP_LENS_PATH` must not be `/`, `/calls`,
+`/calls/...`, `/servers`, `/cost` or an existing operational endpoint;
+startup rejects collisions. Dashboard responses are not cached and carry a
+restrictive Content Security Policy. USD presentation uses integer rounding:
+four decimals below one dollar, two decimals and thousands separators otherwise.
+Latency uses milliseconds under 1000 and seconds with two decimals otherwise.
+Failure counts and rates include timeouts, also reported separately. The p95
+uses the requested zero-indexed `count * 95 / 100` ordered latency offset;
+an empty range displays an explicit empty state rather than implying observed
+zero-cost calls. Each query reads committed SQLite data; asynchronous exports
+may arrive at slightly different times.
+
 ## Known limitations
 
 - Internal LLM usage remains invisible at the MCP boundary; accurate costs
@@ -338,10 +371,12 @@ values where applicable. Do not expose raw logs containing caller details.
 - The broker supports the initialize/session MCP lifecycle through 2025-11-25.
   Newer stateless discovery/subscription lifecycle and byte-for-byte unknown
   extension forwarding are not implemented.
-- The Phase 1 dashboard still displays legacy HTTP aggregates. Phase 5 will
-  use the durable read APIs. Registry configuration, authentication and
-  multi-tenancy belong to later phases. Readiness checks the loaded registry,
-  not live downstream availability.
+- The dashboard displays persisted observations, which may lag an in-flight
+  tool call or pending span export. Trace filtering uses persisted cost rows,
+  independently of span export timing; detail trees contain locally stored
+  spans only. Registry configuration,
+  authentication and multi-tenancy belong to later phases. Readiness checks
+  the loaded registry, not live downstream availability.
 
 ## Verify
 
