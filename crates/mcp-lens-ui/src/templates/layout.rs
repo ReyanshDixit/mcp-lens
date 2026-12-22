@@ -1,4 +1,4 @@
-use maud::{DOCTYPE, Markup, PreEscaped, html};
+use maud::{DOCTYPE, Html, html};
 
 const CSS: &str = r#"
 :root { color-scheme: light; --ink: #17212d; --muted: #546575; --line: #dce4ea; --surface: #fff; --accent: #144f78; }
@@ -49,7 +49,7 @@ footer { margin-top: 2rem; font-size: .85rem; }
 @media (max-width: 600px) { dl { grid-template-columns: 1fr; } .span-card { margin-left: .3rem; } }
 "#;
 
-pub(crate) fn page(title: &str, body: Markup) -> Markup {
+pub(crate) fn page(title: &str, body: Html) -> Html {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -57,7 +57,7 @@ pub(crate) fn page(title: &str, body: Markup) -> Markup {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) " | mcp-lens" }
-                style { (PreEscaped(CSS)) }
+                style { (Html::from_already_escaped_const(CSS)) }
             }
             body {
                 header {
@@ -78,6 +78,6 @@ pub(crate) fn page(title: &str, body: Markup) -> Markup {
     }
 }
 
-pub(crate) fn empty(message: &str) -> Markup {
+pub(crate) fn empty(message: &str) -> Html {
     html! { p class="empty" { (message) } }
 }

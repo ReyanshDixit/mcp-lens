@@ -1,9 +1,9 @@
 use super::layout::{empty, page};
 use crate::format::pretty_json;
-use maud::{Markup, html};
+use maud::{Html, html};
 use mcp_lens_storage_sqlite::ServerConfig;
 
-pub(crate) fn render(servers: &[ServerConfig]) -> Markup {
+pub(crate) fn render(servers: &[ServerConfig]) -> Html {
     page(
         "Servers",
         html! {

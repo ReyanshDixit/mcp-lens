@@ -6,7 +6,7 @@ use crate::{
     },
     routes::CallsParams,
 };
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use mcp_lens_core::cost::CostEvent;
 
 pub(crate) fn call_url(id: &str) -> String {
@@ -21,7 +21,7 @@ pub(crate) fn call_url(id: &str) -> String {
     )
 }
 
-pub(crate) fn render(params: &CallsParams, events: &[CostEvent], total: i64) -> Markup {
+pub(crate) fn render(params: &CallsParams, events: &[CostEvent], total: i64) -> Html {
     let filter = &params.filter;
     let status = filter.status.map(call_status).unwrap_or("");
     let shown = i64::try_from(events.len()).unwrap_or(i64::MAX);
@@ -59,7 +59,7 @@ pub(crate) fn render(params: &CallsParams, events: &[CostEvent], total: i64) -> 
                                     td { (format_timestamp_ms(event.timestamp)) }
                                     td { (event.server_name) }
                                     td { (event.tool_name) }
-                                    td { (PreEscaped(format_status(call_status(event.status)))) }
+                                    td { (Html::from_already_escaped_const(format_status(call_status(event.status)))) }
                                     td class="num" { (format_latency_ms(event.latency_ms)) }
                                     td class="num" { (format_micro_cents_to_usd(event.cost_micro_cents)) }
                                     td { a href=(call_url(&event.tool_call_id)) { "View call" } }
