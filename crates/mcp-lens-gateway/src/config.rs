@@ -33,6 +33,7 @@ pub struct Listener {
     pub host: String,
     pub port: u16,
     pub mcp_path: String,
+    pub allowed_hosts: Vec<String>,
 }
 impl Default for Listener {
     fn default() -> Self {
@@ -40,6 +41,7 @@ impl Default for Listener {
             host: "127.0.0.1".into(),
             port: 8080,
             mcp_path: "/mcp".into(),
+            allowed_hosts: Vec::new(),
         }
     }
 }
@@ -330,6 +332,16 @@ impl Config {
             "MCP_LENS_PATH",
             "absolute static route"
         );
+        if let Some(value) = env("MCP_LENS_ALLOWED_HOSTS")? {
+            config.listener.allowed_hosts = if value.trim().is_empty() {
+                Vec::new()
+            } else {
+                value
+                    .split(',')
+                    .map(|host| host.trim().to_owned())
+                    .collect()
+            };
+        }
         override_value!(config.storage.db_path, "MCP_LENS_DATABASE", "SQLite path");
         override_value!(config.storage.db_path, "MCP_LENS_DB_PATH", "SQLite path");
         override_value!(
@@ -454,6 +466,16 @@ impl Config {
                 ));
             }
         };
+        for host in &self.listener.allowed_hosts {
+            if !HttpConfig::valid_authority(host) {
+                return Err(invalid(
+                    "listener.allowed_hosts",
+                    host,
+                    "hostname or authority without user info or wildcards",
+                ));
+            }
+        }
+        http.allowed_hosts.clone_from(&self.listener.allowed_hosts);
         Ok(http)
     }
     pub fn validate(&self) -> Result<(), Error> {

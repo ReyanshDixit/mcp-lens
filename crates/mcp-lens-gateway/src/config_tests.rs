@@ -390,3 +390,91 @@ async fn registry_and_pricing_upsert_preserve_existing_rows_and_default_id() {
             .contains("pricing.server")
     );
 }
+
+#[tokio::test]
+async fn configured_allowed_hosts_extend_loopback_host_middleware() {
+    use axum::{
+        Router,
+        body::Body,
+        http::{Request, StatusCode},
+        middleware,
+        routing::get,
+    };
+    use tower::ServiceExt;
+
+    let config = parse("[listener]\nallowed_hosts=['Proxy.Example', 'fixed.example:443']");
+    let http = config.http().unwrap();
+    let app = Router::new()
+        .route("/", get(|| async { StatusCode::OK }))
+        .layer(middleware::from_fn_with_state(http, super::local_host));
+    for (host, expected) in [
+        ("127.0.0.1:8080", StatusCode::OK),
+        ("LOCALHOST:8080", StatusCode::OK),
+        ("proxy.example", StatusCode::OK),
+        ("PROXY.EXAMPLE:9443", StatusCode::OK),
+        ("FIXED.EXAMPLE:443", StatusCode::OK),
+        ("fixed.example", StatusCode::FORBIDDEN),
+        ("fixed.example:9443", StatusCode::FORBIDDEN),
+        ("127.0.0.1:9999", StatusCode::FORBIDDEN),
+        ("proxy.example.evil", StatusCode::FORBIDDEN),
+        ("proxy.example:notaport", StatusCode::FORBIDDEN),
+        ("evil@proxy.example", StatusCode::FORBIDDEN),
+        ("evil.example", StatusCode::FORBIDDEN),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header("host", host)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected, "{host}");
+    }
+    let default = Config::default().http().unwrap();
+    assert!(!default.allows_host("proxy.example"));
+    assert!(default.allows_host("localhost:8080"));
+}
+
+#[test]
+fn allowed_hosts_environment_override_and_validation() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("gateway.toml");
+    std::fs::write(&path, "[listener]\nallowed_hosts=['configured.example']").unwrap();
+    let config = Config::load_with(Some(path.clone()), Path::new("unused"), |_| Ok(None)).unwrap();
+    assert_eq!(config.listener.allowed_hosts, ["configured.example"]);
+    let config = Config::load_with(Some(path.clone()), Path::new("unused"), |key| {
+        Ok((key == "MCP_LENS_ALLOWED_HOSTS").then(|| " env.example , other.example:443 ".into()))
+    })
+    .unwrap();
+    assert_eq!(
+        config.listener.allowed_hosts,
+        ["env.example", "other.example:443"]
+    );
+    let config = Config::load_with(Some(path), Path::new("unused"), |key| {
+        Ok((key == "MCP_LENS_ALLOWED_HOSTS").then(String::new))
+    })
+    .unwrap();
+    assert!(config.listener.allowed_hosts.is_empty());
+    for host in [
+        "",
+        "*",
+        "http://proxy.example",
+        "user@proxy.example",
+        "proxy.example:notaport",
+        "proxy.example:65536",
+    ] {
+        let config = parse(&format!("[listener]\nallowed_hosts=['{host}']"));
+        assert!(
+            config
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("listener.allowed_hosts"),
+            "{host}"
+        );
+    }
+}

@@ -30,6 +30,7 @@ struct HttpConfig {
     path: String,
     port: u16,
     bind_ip: Ipv4Addr,
+    allowed_hosts: Vec<String>,
 }
 
 impl HttpConfig {
@@ -59,6 +60,7 @@ impl HttpConfig {
             path,
             port,
             bind_ip: Ipv4Addr::LOCALHOST,
+            allowed_hosts: Vec::new(),
         })
     }
 
@@ -66,10 +68,30 @@ impl HttpConfig {
         SocketAddrV4::new(self.bind_ip, self.port)
     }
 
+    fn valid_authority(host: &str) -> bool {
+        !host.contains(['@', '*'])
+            && host
+                .parse::<axum::http::uri::Authority>()
+                .is_ok_and(|authority| {
+                    !authority.host().is_empty()
+                        && (authority.as_str() == authority.host()
+                            || authority.port_u16().is_some())
+                })
+    }
+
     fn allows_host(&self, host: &str) -> bool {
         host == format!("127.0.0.1:{}", self.port)
             || host.eq_ignore_ascii_case(&format!("localhost:{}", self.port))
             || (self.port == 80 && (host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost")))
+            || (Self::valid_authority(host)
+                && host
+                    .parse::<axum::http::uri::Authority>()
+                    .is_ok_and(|authority| {
+                        self.allowed_hosts.iter().any(|allowed| {
+                            authority.as_str().eq_ignore_ascii_case(allowed)
+                                || authority.host().eq_ignore_ascii_case(allowed)
+                        })
+                    }))
     }
 }
 
@@ -128,11 +150,15 @@ fn build_operational_app(
         initialized: true,
         registry_loaded: operational::registry_loaded(&state.broker.downstream),
     };
-    let service = mcp_lens_core::protocol::streamable_http_with_operations(
+    let mut service = mcp_lens_core::protocol::streamable_http_with_operations(
         state.broker.clone(),
         cost,
         operations,
     );
+    service
+        .config
+        .allowed_hosts
+        .extend(state.http.allowed_hosts.iter().cloned());
     let http = state.http.clone();
     let mcp = Router::new()
         .route_service(&http.path, service)

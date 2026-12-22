@@ -8,6 +8,7 @@
 host = "127.0.0.1" # MCP_LENS_HOST; legacy MCP_LENS_BIND_ADDR, or 0.0.0.0 behind authenticated ingress
 port = 8080 # MCP_LENS_PORT
 mcp_path = "/mcp" # MCP_LENS_PATH; cannot overlap dashboard or health/metrics routes
+allowed_hosts = [] # MCP_LENS_ALLOWED_HOSTS (comma-separated); add explicitly trusted proxy Host authorities
 
 [storage]
 db_path = "./mcp-lens.db" # MCP_LENS_DB_PATH; legacy MCP_LENS_DATABASE; :memory: for tests

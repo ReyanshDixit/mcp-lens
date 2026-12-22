@@ -54,10 +54,13 @@ async fn ready(State(state): State<Readiness>) -> impl IntoResponse {
 
 async fn metrics(State(state): State<Readiness>) -> impl IntoResponse {
     (
-        [(
-            axum::http::header::CONTENT_TYPE,
-            "text/plain; version=0.0.4; charset=utf-8",
-        )],
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "text/plain; version=0.0.4; charset=utf-8",
+            ),
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+        ],
         state.operations.prometheus(),
     )
 }

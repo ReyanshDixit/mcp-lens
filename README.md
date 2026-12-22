@@ -90,6 +90,7 @@ Copy [`mcp-lens.example.toml`](mcp-lens.example.toml) to `mcp-lens.toml` and adj
 | `listener.host` | `MCP_LENS_HOST`, `MCP_LENS_BIND_ADDR` | `127.0.0.1` (`0.0.0.0` behind authenticated ingress) |
 | `listener.port` | `MCP_LENS_PORT` | `8080` (1-65535) |
 | `listener.mcp_path` | `MCP_LENS_PATH` | `/mcp`; must not collide with dashboard or operational routes |
+| `listener.allowed_hosts` | `MCP_LENS_ALLOWED_HOSTS` (comma-separated) | `[]`; additional explicitly allowed Host names or host:port authorities |
 | `storage.db_path` | `MCP_LENS_DB_PATH`, `MCP_LENS_DATABASE` | `./mcp-lens.db` (`:memory:` for tests only) |
 | `storage.max_connections` | `MCP_LENS_SQLITE_MAX_CONNECTIONS` | `8` |
 | `storage.retention_days` | `MCP_LENS_RETENTION_DAYS` | `30`; `0` disables retention |
@@ -220,7 +221,7 @@ The distroless image runs as non-root, defaults to port 8080, and uses the binar
 
 This single-binary gateway has no built-in authentication or TLS. Deploy behind a reverse proxy that terminates TLS and authenticates clients, including the metrics and dashboard endpoints. Only trusted proxies should reach the gateway.
 
-- The proxy must forward an allowed loopback `Host` header matching the configured port.
+- The proxy must forward an allowed loopback `Host` header matching the configured port, or a name explicitly listed in `listener.allowed_hosts` (case-insensitive; a name without a port accepts any port, with-port entries match exactly). This is not authentication.
 - Inbound caller identity is asserted metadata; strip untrusted identity headers at the proxy and supply verified values where applicable.
 - Do not expose raw logs containing caller details.
 - Protect the database and logs: events may contain caller email and role, and stored downstream URLs and arguments may contain secrets.
