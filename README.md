@@ -20,7 +20,7 @@ A single Rust binary that sits between MCP agents and downstream MCP servers, re
 
 <h2 align="center">What it does</h2>
 
-- **Brokers MCP traffic transparently.** Inbound Streamable HTTP (`/mcp/{server_name}`) is forwarded to the selected downstream MCP server over stdio or Streamable HTTP. The bare base path is a compatibility alias for a single enabled server. Initialization and capability negotiation are proxied, and downstream JSON-RPC errors are returned unchanged.
+- **Brokers session-based MCP traffic.** Inbound Streamable HTTP (`/mcp/{server_name}`) is forwarded to the selected downstream MCP server over stdio or Streamable HTTP. The bare base path is a compatibility alias for a single enabled server. Initialization and capability negotiation are proxied, and downstream JSON-RPC errors are returned unchanged.
 - **Traces tool calls.** One OpenTelemetry span per `tools/call` with `mcp.method.name`, `mcp.session.id`, `mcp.protocol.version`, `mcp.tool.name`, `mcp.tool.call.id`, and `server.name`, exported over OTLP and persisted to SQLite when sampled.
 - **Attributes tool costs.** `Token`, `Fixed`, and `Duration` pricing models in integer micro-cents, with downstream `_meta.cost` annotations taking precedence.
 - **Shows the result.** A five-page server-rendered dashboard over the same listener as the broker.
@@ -63,7 +63,14 @@ The tool invocation UUID is both the `CostEvent.tool_call_id` and the span attri
 
 <h2 align="center">Quick start</h2>
 
-Requirements: Rust 1.100+ (pinned in `rust-toolchain.toml`). The example configuration spawns a Python fixture over stdio; Python 3 is needed only for that fixture.
+### Run from source
+
+Requirements: Rust 1.100.1 (pinned in `rust-toolchain.toml`) and Python 3 for the example stdio fixture. From a source checkout:
+
+```sh
+git clone https://github.com/ReyanshDixit/mcp-lens.git
+cd mcp-lens
+```
 
 ```sh
 cp mcp-lens.example.toml mcp-lens.toml
@@ -80,6 +87,47 @@ cargo run --locked -p mcp-lens-gateway -- --config mcp-lens.toml
 | Metrics | `http://127.0.0.1:8080/metrics` |
 
 The gateway binds to loopback by default. The example enables the local stdio fixture, registers a disabled HTTP server, and does not require a live OTLP collector to serve the dashboard. Do not expose it through a reverse proxy without authentication and appropriate origin controls.
+
+### Try a tool call
+
+With the example gateway running, use an MCP client pointed at `http://127.0.0.1:8080/mcp/local-tools`. For a minimal shell smoke test, the following commands initialize a session and send a fixture tool call. The fixture is for evaluation only; replace it with an actual MCP server for deployment.
+
+```sh
+url=http://127.0.0.1:8080/mcp/local-tools
+headers=$(mktemp)
+curl -fsS -D "$headers" "$url" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"local-smoke","version":"1"}}}'
+session=$(awk 'tolower($1)=="mcp-session-id:" {gsub(/\r/,"",$2); print $2}' "$headers")
+rm -f "$headers"
+test -n "$session" || exit 1
+curl -fsS "$url" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -H "Mcp-Session-Id: $session" -H 'MCP-Protocol-Version: 2025-11-25' \
+  -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+curl -fsS "$url" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -H "Mcp-Session-Id: $session" -H 'MCP-Protocol-Version: 2025-11-25' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{}}}'
+```
+
+The fixture returns text `echo`; the default fixed pricing model records $0.0010 for the completed call. Reload `/calls` after the asynchronous observation is persisted. Keep the same session ID and negotiated protocol version on subsequent requests to the same server path.
+
+### Install a release binary
+
+Once the verified release assets are published on [GitHub Releases](https://github.com/ReyanshDixit/mcp-lens/releases), download the binary for your platform and the accompanying `SHA256SUMS` from the same release. The asset names are:
+
+| Platform | Asset |
+| --- | --- |
+| Linux x86-64 (GNU) | `mcp-lens-x86_64-unknown-linux-gnu` |
+| Linux AArch64 (GNU) | `mcp-lens-aarch64-unknown-linux-gnu` |
+| macOS Intel | `mcp-lens-x86_64-apple-darwin` |
+| macOS Apple Silicon | `mcp-lens-aarch64-apple-darwin` |
+
+Verify the chosen asset against its exact entry in SHA256SUMS before executing it, then make it executable (`chmod +x`). If all four files are downloaded, run `sha256sum --check SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS. Keep the original filenames until verification succeeds. Rename the selected binary to `mcp-lens-gateway` if desired.
+
+Create a configuration file referencing your real downstream MCP server rather than the source-tree Python fixture. Run `./mcp-lens-gateway --config mcp-lens.toml`. A Rust toolchain is not needed to run a compatible prebuilt binary. Until the release pipeline has been verified and the assets published, use the source build above.
+
 
 <h2 align="center">Configuration</h2>
 
@@ -220,6 +268,8 @@ Counters are in-process and reset on restart. Event-derived values may briefly l
 
 The embedded ordered SQLx migrations preserve legacy `request_spans`, create and seed `tenants` with `default`, add `cost_events` and correlated OTel `spans`, and create `pricing_models` and `server_config`. Migration failure stops startup. SQLite uses WAL, NORMAL synchronous mode, foreign keys on every connection, and a five-second busy timeout. The in-memory database uses a shared cache, is for testing only, and loses all data on restart. Keep file databases on a local writable filesystem; do not share WAL files over a network filesystem.
 
+Back up the database with SQLite's online backup facility or stop the gateway cleanly before copying a database file. Do not copy only the main database file while a WAL writer is active. Test restoration and restrict file permissions to the gateway operator.
+
 Cost inserts use transactions and retry `SQLITE_BUSY` / `SQLITE_LOCKED` three times after 10, 50, and 250 ms. The SQLite sink has a 30-second deadline instead of the transient sink's 100 ms. Responses do not wait for cost persistence; graceful shutdown drains pending costs and flushes spans before closing the pool. Abrupt failure, export queue saturation, or permanent storage errors can lose pending observations - there is no durable outbox or exactly-once delivery guarantee.
 
 Retention runs hourly by default, deleting rows strictly older than the cutoff in transactions of at most 10,000 rows per table, logging each nonempty batch. It also prunes legacy HTTP request spans. Set days to `0` for unlimited retention. Deletion makes pages reusable but does not shrink the database file. Pricing and tenant rows are not pruned.
@@ -250,9 +300,9 @@ The Dockerfile builds the locked gateway release binary and copies it into a dis
 This single-binary gateway has no built-in authentication or TLS. Deploy behind a reverse proxy that terminates TLS and authenticates clients, including the metrics and dashboard endpoints. Only trusted proxies should reach the gateway.
 
 - The proxy must forward an allowed loopback `Host` header matching the configured port, or a name explicitly listed in `listener.allowed_hosts` (case-insensitive; a name without a port accepts any port, with-port entries match exactly). This is not authentication.
-- Inbound caller identity is asserted metadata; strip untrusted identity headers at the proxy and supply verified values where applicable.
+- Inbound caller identity is asserted metadata. If trusted caller attribution is required, authenticate at the proxy and validate or replace both the JSON-RPC `params._meta.identity` object and the `X-Caller-*` headers. Removing only untrusted headers is insufficient because the identity object takes precedence. Do not use this metadata for authorization.
 - Do not expose raw logs containing caller details.
-- Protect the database and logs: events may contain caller email and role, and stored downstream URLs and arguments may contain secrets.
+- Protect the database and logs: events may contain caller email and role, and stored downstream URLs and arguments may contain secrets. Allow only operator-trusted downstream executables and URLs; a local stdio command executes with the gateway user's privileges. Set request-size, concurrency and rate limits at the authenticated ingress.
 
 <h2 align="center">Known limitations</h2>
 
@@ -265,7 +315,8 @@ This single-binary gateway has no built-in authentication or TLS. Deploy behind 
 - Multi-server routing is single-process, not multi-tenant routing. There is no built-in authentication or TLS, global tool discovery, or continuous downstream health monitoring. Deploy behind an authenticated TLS reverse proxy.
 - The ready endpoint reports last initialization probe status; an established session can subsequently fail independently. Cleanup is bounded, but arbitrary external task cancellation can bypass an explicit probe close. The shutdown grace covers the shared drain, not a strict whole-process deadline including response cleanup and final telemetry flush.
 - Server names must be path-safe slugs; historical non-slug database records are readable but are not automatically renamed. See the upgrade instructions above.
-- Cost/trace persistence is asynchronous and best-effort on permanent sink/export errors or abrupt process termination; there is no durable outbox or exactly-once guarantee. Pricing and registry updates are additive, not subtractive.
+- Cost/trace persistence is asynchronous and best-effort on permanent sink/export errors or abrupt process termination; there is no durable outbox or exactly-once guarantee. Pricing and registry updates are additive, not subtractive. Caller identity and downstream pricing annotations are not independently verified. An independently cancelled request may end its span without submitting a cost event.
+- Cost events store non-negative signed 64-bit amounts. Very large individual prices can sum beyond SQLite's signed 64-bit aggregate range, causing summary queries to fail instead of returning a total; the legacy HTTP-cost aggregate can also affect readiness. Use realistic rates and trusted annotations. Aggregate overflow and a storage-only readiness probe require hardening before release.
 
 <h2 align="center">Development</h2>
 
@@ -277,7 +328,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo audit
 ```
 
-CI runs formatting, locked builds/tests, strict Clippy and dependency audits; Dependabot checks Cargo updates weekly. Native release builds target Linux and macOS on x86-64 and AArch64, with SHA256SUMS published alongside the binaries. See the security entries in the changelog for the SQLite and chrono dependency advisory resolutions. The final tag is created manually only after release-candidate workflow verification. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for local setup and review conventions, [`VERSIONING.md`](VERSIONING.md) for the release policy, and [`CHANGELOG.md`](CHANGELOG.md) for history.
+CI runs formatting, locked builds/tests, strict Clippy and dependency audits; Dependabot checks Cargo updates weekly. Native release builds target Linux and macOS on x86-64 and AArch64, with SHA256SUMS published alongside the binaries. See the security entries in the changelog for the SQLite and chrono dependency advisory resolutions. The final tag is created manually only after release-candidate workflow verification. Candidate tag support and Docker publication still need to be added and verified and are release blockers; see VERSIONING.md. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for local setup and review conventions, [`VERSIONING.md`](VERSIONING.md) for the release policy, and [`CHANGELOG.md`](CHANGELOG.md) for history.
 
 <h2 align="center">License</h2>
 
