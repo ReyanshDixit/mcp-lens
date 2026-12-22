@@ -79,7 +79,7 @@ rmcp StreamableHttpService (independent session manager per server)
 Original result / error returned to client
 ```
 
-The invocation UUID is stored as `CostEvent.tool_call_id` and the span attribute `mcp.tool.call.id`. The cost event carries the trace and span IDs from the same invocation. Pricing lookup and cost persistence are asynchronous; best-effort legacy HTTP request-span persistence is separate and has a bounded wait.
+Tool spans include `mcp.method.name`, `mcp.session.id`, `mcp.protocol.version`, `mcp.tool.name`, `server.name` and `mcp.tool.call.id`. The invocation UUID is stored as `CostEvent.tool_call_id` and `mcp.tool.call.id`. The cost event carries the trace and span IDs from the same invocation. Pricing lookup and cost persistence are asynchronous; best-effort legacy HTTP request-span persistence is separate and has a bounded wait.
 
 | Crate | Responsibility |
 | --- | --- |
