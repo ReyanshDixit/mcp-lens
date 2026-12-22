@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, pricing_model_json FROM cost_events ORDER BY timestamp",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cost_events",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "pricing_model_json",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cost_events",
+            "name": "pricing_model_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "3a7d3aa3ba9c015b6b1ba7fd5826cb509a72fbf6af820323f14ebe14880d842e"
+}

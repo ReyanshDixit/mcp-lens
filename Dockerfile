@@ -1,6 +1,7 @@
 FROM rust:1.100.1-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY .sqlx ./.sqlx
 COPY crates ./crates
 RUN cargo build --locked --release --package mcp-lens-gateway \
     && mkdir -p /data
@@ -11,7 +12,7 @@ COPY --from=build --chown=65532:65532 /data /data
 WORKDIR /data
 ARG MCP_LENS_PORT=8080
 USER 65532:65532
-ENV MCP_LENS_DATABASE=/data/mcp-lens.sqlite \
+ENV MCP_LENS_DB_PATH=/data/mcp-lens.db \
     MCP_LENS_BIND_ADDR=0.0.0.0 \
     MCP_LENS_PORT=${MCP_LENS_PORT}
 EXPOSE ${MCP_LENS_PORT}

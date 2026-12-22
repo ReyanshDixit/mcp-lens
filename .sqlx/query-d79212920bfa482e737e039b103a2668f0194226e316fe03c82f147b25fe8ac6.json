@@ -1,0 +1,42 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"requests!: i64\", COALESCE(SUM(status >= 400), 0) AS \"http_errors!: i64\", COUNT(cost_microusd) AS \"attributed_requests!: i64\", COALESCE(SUM(cost_microusd), 0) AS \"cost_microusd!: i64\" FROM request_spans",
+  "describe": {
+    "columns": [
+      {
+        "name": "requests!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "http_errors!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "attributed_requests!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "cost_microusd!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d79212920bfa482e737e039b103a2668f0194226e316fe03c82f147b25fe8ac6"
+}

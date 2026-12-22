@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO spans VALUES ('default','young','1','0','span',?,?,'ok','{}')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "da1d6862b8cd70649bd50e74a9cd5bac78bd55b3cd341950b84fe7dece509c9e"
+}

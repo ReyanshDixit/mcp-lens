@@ -25,7 +25,7 @@ cargo run --locked -p mcp-lens-gateway
 
 The gateway binds exclusively to loopback. Do not expose it through a reverse proxy without authentication and appropriate origin controls.
 
-Set `MCP_LENS_DATABASE` to override the default `mcp-lens.sqlite` database. Set `MCP_LENS_HTTP_RATE_MICROUSD` to a nonnegative integer to attribute a fixed amount to each completed MCP HTTP request. Without it, cost is unknown. The Phase 1 HTTP request telemetry does not persist request headers, bodies or tool arguments. HTTP timing measures response creation, not completion of an SSE stream.
+Set `MCP_LENS_DB_PATH` to override the default `./mcp-lens.db` database. The earlier `MCP_LENS_DATABASE` variable remains a compatibility fallback. To upgrade a legacy default-path installation, explicitly point at its existing `mcp-lens.sqlite` file. Set `MCP_LENS_HTTP_RATE_MICROUSD` to a nonnegative integer to attribute a fixed amount to each completed MCP HTTP request. Without it, cost is unknown. The Phase 1 HTTP request telemetry does not persist request headers, bodies or tool arguments. HTTP timing measures response creation, not completion of an SSE stream.
 
 ## Cost attribution
 
@@ -35,9 +35,8 @@ invocation, configured downstream server name, tool name, caller identity,
 pricing model and cost source, non-negative cost, completion timestamp
 (UTC Unix epoch milliseconds), span latency in milliseconds, status, and
 `tenant_id`. In Phase 3 the tenant is always the literal `default`; it is
-not an authentication or multi-tenant isolation mechanism. The current SQLite
-schema has no tenants table; the event field is present now for future storage
-work without adding that schema in Phase 3.
+not an authentication or multi-tenant isolation mechanism. Phase 4 seeds the
+`default` tenant and enforces its foreign key in durable cost rows.
 
 ### Units and pricing models
 
@@ -110,17 +109,16 @@ accepts inbound HTTP even when the downstream server uses stdio. Caller
 identity is self-asserted attribution metadata, not authentication.
 
 Set `MCP_LENS_SERVER_NAME` to the configured downstream server name (default
-`downstream`). Phase 3 provides `PricingConfigSource` and an immutable
-HashMap-backed implementation for injecting named pricing models, including
-the examples in tests. The executable uses a zero fixed-rate model with this
-source by default; real operator pricing configuration parsing is reserved
-for later phases. Valid explicit annotations still take precedence.
+`downstream`). Phase 4 loads SQLite pricing rows at startup into a cache.
+A tool-specific model takes precedence over the server-wide default; missing
+models use zero fixed-rate pricing. Valid explicit annotations still take
+precedence. See the seeding command below.
 
-`CostSink::record` accepts the complete cost event. Phase 3 supplies an
-in-memory sink for testing and a non-database tracing sink for the executable.
-Events may contain caller email and role; protect the resulting local logs
-accordingly. Phase 4 will implement durable cost-event persistence, not
-change the MCP protocol. The existing HTTP telemetry schema is unchanged.
+`CostSink::record` receives the complete cost event; the executable now uses
+`SqliteCostSink` and an independent SQLite OpenTelemetry span exporter alongside
+OTLP. Protect the database and logs: events may contain caller email and role,
+and the stored downstream URL/arguments may contain secrets. The in-memory
+implementations remain available for unchanged Phase 1-3 tests.
 
 ## Cost attribution limitations
 
@@ -162,12 +160,12 @@ rmcp StreamableHttpService
         |                   |
         |<------------------+ result / JSON-RPC error / timeout
         |
-        +-- finish span ---------------------> OTLP collector
+        +-- finish span ---------------------> OTLP collector / SQLite spans
         |         | trace_id, span_id, mcp.tool.call.id
         |         v
         |   checked pricing -> CostEvent -> CostSink
         |                         |          +-- in-memory test sink
-        |                         |          +-- transient tracing sink
+        |                         |          +-- SQLite cost_events
         |                         +-----------> Prometheus counters
         v
 Agent receives the original result or error
@@ -200,15 +198,67 @@ set them explicitly if you need different deployment values.
 | `MCP_LENS_DOWNSTREAM_COMMAND` | Required for stdio downstream instead of HTTP |
 | `MCP_LENS_DOWNSTREAM_ARGS` | JSON array, defaults to `[]` |
 | `MCP_LENS_SERVER_NAME` | `downstream`; name for cost and metric labels |
-| `MCP_LENS_DATABASE` | `mcp-lens.sqlite`; legacy HTTP telemetry database |
+| `MCP_LENS_DB_PATH` | `./mcp-lens.db`; SQLite database path; `:memory:` is testing only |
+| `MCP_LENS_SQLITE_MAX_CONNECTIONS` | `8`; positive pool size |
+| `MCP_LENS_RETENTION_DAYS` | `30`; 0 disables retention |
+| `MCP_LENS_RETENTION_CHECK_INTERVAL_SECS` | `3600`; positive interval |
+| `MCP_LENS_DATABASE` | Legacy database path alias, ignored when MCP_LENS_DB_PATH is set |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP HTTP collector base URL, normally `http://127.0.0.1:4318` |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Optional exact trace exporter URL, normally ending in `/v1/traces` |
 | `OTEL_EXPORTER_OTLP_HEADERS` | Optional OTLP collector credentials; protect them like other secrets |
 
-The executable currently configures the fallback zero fixed-rate pricing model
-and logs one startup WARN that unattributed costs will be recorded as zero.
-Valid explicit annotations still win. Full pricing registry configuration
-and authentication belong to later phases.
+The executable loads the pricing cache before opening the listener and logs
+a startup WARN for an unpriced configured server. Valid explicit annotations
+still win. Full registry configuration and authentication belong to later phases.
+
+### Durable SQLite storage and retention
+
+The embedded ordered SQLx migrations preserve legacy `request_spans`, create
+and seed `tenants` with `default`, add `cost_events` and correlated OTel `spans`,
+and create `pricing_models` and `server_config`. Migration failure stops startup.
+SQLite uses WAL for file databases, NORMAL synchronous mode, foreign keys on
+every connection and a five-second busy timeout. The shared-cache in-memory
+database uses SQLite's memory journal, is for testing only, and loses all data
+on process restart. Keep file databases on a local writable filesystem; do not
+share WAL files over a network filesystem.
+
+Cost inserts use transactions and retry SQLITE_BUSY / SQLITE_LOCKED three times
+after 10, 50 and 250 ms. The gateway's asynchronous SQLite sink has a 30-second
+deadline instead of the transient sink's 100 ms. Responses do not wait for
+cost persistence; graceful shutdown drains pending costs and flushes spans
+before closing the pool. Committed rows survive normal restarts; abrupt process
+failure, export queue saturation or permanent storage errors can lose pending
+observations. There is no durable outbox or exactly-once delivery guarantee.
+
+Retention runs hourly by default, deleting rows strictly older than the
+configured cutoff in transactions of at most 10,000 rows per table, logging each
+nonempty batch. It also prunes legacy HTTP request spans using their original
+UTC timestamp. Set days to 0 for unlimited retention and manage disk usage
+yourself. Deletion makes SQLite pages reusable but does not automatically
+shrink the database file. Pricing and tenant rows are not pruned.
+
+### Seed pricing (Phase 4 development stopgap)
+
+```sh
+MCP_LENS_DB_PATH=./mcp-lens.db cargo run --locked -p mcp-lens-gateway -- \
+  seed-pricing --server downstream --tool '*' --model '{"Fixed":{"cost_micro_cents":100000}}'
+MCP_LENS_DB_PATH=./mcp-lens.db cargo run --locked -p mcp-lens-gateway -- \
+  seed-pricing --server downstream --tool search --model '{"Token":{"prompt_rate_per_million_micro_cents":300000000,"completion_rate_per_million_micro_cents":1500000000}}'
+```
+
+Use `{"Duration":{"rate_per_second_micro_cents":5000000}}` for duration
+pricing. Quote the wildcard; it represents the unique server default. Re-seeding
+updates the same row. Seed before starting (or restart afterwards); the cache
+has an explicit refresh API but no admin endpoint in Phase 4. The environment
+still selects a single downstream; startup records its metadata in
+`server_config`. Phase 6 will supersede seeding with TOML loading.
+
+The dashboard read APIs are on `SqliteStore`: paginated cost events and count,
+inclusive timestamp range summaries by server/tool/caller, recent spans and
+trace hierarchy, tenants and servers. All cost and OTel timestamps use Unix
+epoch milliseconds; legacy HTTP records retain their original text timestamp.
+Query metadata in `.sqlx/` is generated from the migrated schema for offline
+compile-time SQL checks.
 
 ### Health, readiness and metrics
 
@@ -281,17 +331,17 @@ values where applicable. Do not expose raw logs containing caller details.
   parent on initialize is not inherited by later calls; the agent must send
   traceparent on each tool call. HTTP propagation is not universal outbound
   HTTP instrumentation and does not observe internal tool network calls.
-- The Phase 1 schema still lacks the tenants table and seeded default row.
-  Cost events carry `tenant_id=default`; creating that table, cost_events
-  and a foreign key is deferred explicitly to Phase 4. Neither schema nor
-  the UI has been changed here.
+- The tenants schema and default row now exist, but all gateway events still
+  use `default`. Authorization, tenant-scoped trace access and multi-tenant
+  isolation belong to later phases. External parent spans are not persisted
+  unless observed by this gateway; trace hierarchy includes locally observed spans.
 - The broker supports the initialize/session MCP lifecycle through 2025-11-25.
   Newer stateless discovery/subscription lifecycle and byte-for-byte unknown
   extension forwarding are not implemented.
-- Phase 3 cost sinks are transient/test or tracing-based, not durable. Registry
-  configuration, authentication, authorization and multi-tenancy belong to
-  later phases. Readiness checks the loaded registry, not live downstream
-  availability.
+- The Phase 1 dashboard still displays legacy HTTP aggregates. Phase 5 will
+  use the durable read APIs. Registry configuration, authentication and
+  multi-tenancy belong to later phases. Readiness checks the loaded registry,
+  not live downstream availability.
 
 ## Verify
 

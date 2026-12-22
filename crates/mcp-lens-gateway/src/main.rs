@@ -1,4 +1,5 @@
 mod operational;
+mod persistence;
 use axum::{
     Router,
     extract::{Request, State},
@@ -176,14 +177,24 @@ fn build_operational_app(
 
 #[tokio::main]
 async fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Send + Sync>> {
-    let http = HttpConfig::from_env()?;
-    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
-        operational::healthcheck(&http).await?;
-        return Ok(std::process::ExitCode::SUCCESS);
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("healthcheck") => {
+            operational::healthcheck(&HttpConfig::from_env()?).await?;
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        Some("seed-pricing") => {
+            operational::init_logging()?;
+            persistence::seed_pricing(args).await?;
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        Some(_) => return Err("unknown command".into()),
+        None => {}
     }
+    let http = HttpConfig::from_env()?;
     operational::init_logging()?;
     let grace = operational::shutdown_grace()?;
-    let path = std::env::var_os("MCP_LENS_DATABASE").unwrap_or_else(|| "mcp-lens.sqlite".into());
+    let retention = persistence::RetentionConfig::from_env()?;
     let rate_microusd = match std::env::var("MCP_LENS_HTTP_RATE_MICROUSD") {
         Ok(value) => Some(compute_cost_microusd(1, value.parse()?).ok_or("rate exceeds i64")?),
         Err(std::env::VarError::NotPresent) => None,
@@ -212,6 +223,7 @@ async fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Se
     if timeout_ms == 0 {
         return Err("MCP_LENS_TIMEOUT_MS must be positive".into());
     }
+    let store = persistence::open_store().await?;
     let exporter = opentelemetry_otlp::SpanExporter::builder()
         .with_http()
         .with_protocol(Protocol::HttpBinary)
@@ -219,10 +231,11 @@ async fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Se
     let provider = SdkTracerProvider::builder()
         .with_sampler(opentelemetry_sdk::trace::Sampler::AlwaysOn)
         .with_batch_exporter(exporter)
+        .with_batch_exporter(mcp_lens_storage_sqlite::SqliteSpanExporter::new(&store))
         .build();
     let state = GatewayState {
         http: http.clone(),
-        store: Arc::new(SqliteStore::open(path).await?),
+        store: store.clone(),
         rate_microusd,
         broker: BrokerConfig {
             downstream,
@@ -236,15 +249,23 @@ async fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Se
         Err(std::env::VarError::NotPresent) => "downstream".into(),
         Err(error) => return Err(error.into()),
     };
-    tracing::warn!(%server_name, "no PricingModel configured; unattributed costs will be recorded as zero");
-    let cost = CostAttributor::transient(server_name);
+    persistence::register_server(&store, &server_name, &state.broker.downstream).await?;
+    let cost = persistence::cost_attributor(&store, server_name).await?;
     let operations = Operations::default();
     let app = build_operational_app(state, cost.clone(), operations.clone());
     let listener = tokio::net::TcpListener::bind(http.bind_address()).await?;
     tracing::info!(address = %listener.local_addr()?, path = %http.path, "gateway listening");
-    let forced = operational::serve(listener, app, operations, grace).await?;
+    let retention = retention.spawn(store.clone());
+    let forced = operational::serve(listener, app, operations, grace).await;
+    if let Some((stop, task)) = retention {
+        stop.send_replace(true);
+        task.await?;
+    }
     cost.drain().await;
-    tokio::task::spawn_blocking(move || provider.shutdown()).await??;
+    let shutdown = tokio::task::spawn_blocking(move || provider.shutdown()).await;
+    store.close().await;
+    shutdown??;
+    let forced = forced?;
     Ok(if forced {
         std::process::ExitCode::FAILURE
     } else {
@@ -260,3 +281,6 @@ mod cost_tests;
 
 #[cfg(test)]
 mod operational_tests;
+
+#[cfg(test)]
+mod persistence_tests;

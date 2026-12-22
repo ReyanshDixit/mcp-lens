@@ -96,6 +96,13 @@ pub trait CostSink: Send + Sync {
 #[async_trait]
 pub trait PricingConfigSource: Send + Sync {
     async fn resolve(&self, server_name: &str) -> Result<Option<PricingModel>, CostError>;
+    async fn resolve_tool(
+        &self,
+        server_name: &str,
+        _tool_name: &str,
+    ) -> Result<Option<PricingModel>, CostError> {
+        self.resolve(server_name).await
+    }
 }
 
 pub struct InMemoryPricingConfigSource {
@@ -175,6 +182,7 @@ pub struct CostAttributor {
     sink: Arc<dyn CostSink>,
     pending: Arc<watch::Sender<usize>>,
     operations: Option<Operations>,
+    sink_deadline: Duration,
 }
 
 pub(crate) struct CostCall {
@@ -242,7 +250,13 @@ impl CostAttributor {
             sink,
             pending: Arc::new(watch::channel(0).0),
             operations: None,
+            sink_deadline: OBSERVABILITY_DEADLINE,
         }
+    }
+
+    pub fn with_sink_deadline(mut self, deadline: Duration) -> Self {
+        self.sink_deadline = deadline;
+        self
     }
 
     pub fn with_operations(mut self, operations: Operations) -> Self {
@@ -351,7 +365,8 @@ impl CostAttributor {
         } = observation;
         let model = match timeout(
             OBSERVABILITY_DEADLINE,
-            self.pricing.resolve(&self.server_name),
+            self.pricing
+                .resolve_tool(&self.server_name, &call.tool_name),
         )
         .await
         {
@@ -400,7 +415,7 @@ impl CostAttributor {
         if let Some(operations) = &self.operations {
             operations.record(&event);
         }
-        match timeout(OBSERVABILITY_DEADLINE, self.sink.record(event.clone())).await {
+        match timeout(self.sink_deadline, self.sink.record(event.clone())).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 tracing::warn!(server_name = %event.server_name, tool_name = %event.tool_name, tool_call_id = %event.tool_call_id, %error, "cost sink rejected event")

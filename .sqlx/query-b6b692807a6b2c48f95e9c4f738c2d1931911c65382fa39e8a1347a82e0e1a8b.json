@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO pricing_models (id, server_name, tool_name, model_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET model_json = excluded.model_json, updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "b6b692807a6b2c48f95e9c4f738c2d1931911c65382fa39e8a1347a82e0e1a8b"
+}

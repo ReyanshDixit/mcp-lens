@@ -5,7 +5,8 @@ All notable changes to mcp-lens will be documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Historical 0.1.0 through 0.3.0 entries describe the merged phase milestones,
-not retroactively published tags or releases.
+not retroactively published tags or releases. The 0.4.0 entry describes the
+Phase 4 implementation; a release is published only by tagging the matching version.
 
 ## [Unreleased]
 
@@ -26,6 +27,20 @@ not retroactively published tags or releases.
 
 - Upgrade the SQLite dependency chain to address RUSTSEC-2026-0459 and
   disable unused chrono support to remove RUSTSEC-2026-0543.
+
+## [0.4.0] - 2026-12-22
+
+### Added
+
+- Embedded SQLite migrations with default tenant, durable cost events,
+  correlated span records, pricing models and server metadata.
+- Transactional writes, cached pricing overrides, read-side queries, retention
+  and a development pricing seeding command.
+
+### Changed
+
+- Gateway now uses the SQLite cost sink and pricing cache, and flushes
+  persisted telemetry before closing the pool.
 
 ## [0.3.0] - 2026-12-22
 

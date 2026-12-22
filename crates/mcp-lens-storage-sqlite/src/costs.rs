@@ -1,0 +1,408 @@
+use crate::{SqliteStore, storage_error};
+use async_trait::async_trait;
+use mcp_lens_core::{
+    StorageError,
+    cost::{CallStatus, CallerIdentity, CostError, CostEvent, CostSink, PricingConfigSource},
+    pricing::{CostSource, PricingModel},
+};
+use sqlx::SqlitePool;
+use std::{collections::HashMap, time::Duration};
+use tokio::sync::RwLock;
+
+fn status_text(status: CallStatus) -> &'static str {
+    match status {
+        CallStatus::Ok => "ok",
+        CallStatus::Error => "error",
+        CallStatus::Timeout => "timeout",
+    }
+}
+
+fn source_text(source: CostSource) -> &'static str {
+    match source {
+        CostSource::Annotation => "annotation",
+        CostSource::PricingModel => "pricing_model",
+    }
+}
+
+fn invalid(message: &str) -> StorageError {
+    storage_error(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        message,
+    ))
+}
+
+fn busy(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .and_then(|code| code.parse::<i32>().ok())
+        .is_some_and(|code| matches!(code & 0xff, 5 | 6))
+}
+
+pub struct SqliteCostSink {
+    pool: SqlitePool,
+    #[cfg(test)]
+    retry_count: std::sync::atomic::AtomicUsize,
+}
+
+impl SqliteCostSink {
+    pub fn new(store: &SqliteStore) -> Self {
+        Self {
+            pool: store.pool.clone(),
+            #[cfg(test)]
+            retry_count: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    async fn insert(
+        &self,
+        id: &str,
+        event: &CostEvent,
+        trace_id: &str,
+        span_id: &str,
+        model: Option<&str>,
+        latency: i64,
+    ) -> Result<(), sqlx::Error> {
+        let source = source_text(event.cost_source);
+        let status = status_text(event.status);
+        let mut tx = self.pool.begin().await?;
+        sqlx::query!("INSERT INTO cost_events (id, tenant_id, tool_call_id, trace_id, span_id, server_name, tool_name, caller_subject, caller_email, caller_role, pricing_model_json, cost_source, cost_micro_cents, latency_ms, status, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            id, event.tenant_id, event.tool_call_id, trace_id, span_id, event.server_name, event.tool_name, event.caller.subject, event.caller.email, event.caller.role, model, source, event.cost_micro_cents, latency, status, event.timestamp)
+            .execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl CostSink for SqliteCostSink {
+    async fn record(&self, event: CostEvent) -> Result<(), CostError> {
+        let trace_id = event
+            .trace_id
+            .as_deref()
+            .ok_or_else(|| CostError::Sink("missing trace_id".into()))?;
+        let span_id = event
+            .span_id
+            .as_deref()
+            .ok_or_else(|| CostError::Sink("missing span_id".into()))?;
+        let model = event
+            .pricing_model
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| CostError::Sink(error.to_string()))?;
+        let latency =
+            i64::try_from(event.latency_ms).map_err(|error| CostError::Sink(error.to_string()))?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut delays = [10, 50, 250].into_iter();
+        loop {
+            match self
+                .insert(&id, &event, trace_id, span_id, model.as_deref(), latency)
+                .await
+            {
+                Ok(()) => return Ok(()),
+                Err(error) if busy(&error) => {
+                    let Some(delay) = delays.next() else {
+                        return Err(CostError::Sink(error.to_string()));
+                    };
+                    #[cfg(test)]
+                    self.retry_count
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    tracing::debug!(delay_ms = delay, "retrying contended cost write");
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                }
+                Err(error) => return Err(CostError::Sink(error.to_string())),
+            }
+        }
+    }
+}
+
+type ModelMap = HashMap<String, HashMap<Option<String>, PricingModel>>;
+
+pub struct SqlitePricingConfigSource {
+    pool: SqlitePool,
+    models: RwLock<ModelMap>,
+}
+
+impl SqlitePricingConfigSource {
+    pub async fn load(store: &SqliteStore) -> Result<Self, CostError> {
+        let source = Self {
+            pool: store.pool.clone(),
+            models: RwLock::new(HashMap::new()),
+        };
+        source.refresh().await?;
+        Ok(source)
+    }
+
+    pub async fn refresh(&self) -> Result<(), CostError> {
+        let rows = sqlx::query!("SELECT server_name, tool_name, model_json FROM pricing_models")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| CostError::PricingConfig(error.to_string()))?;
+        let mut models = ModelMap::new();
+        for row in rows {
+            let model = serde_json::from_str(&row.model_json)
+                .map_err(|error| CostError::PricingConfig(error.to_string()))?;
+            models
+                .entry(row.server_name)
+                .or_default()
+                .insert(row.tool_name, model);
+        }
+        *self.models.write().await = models;
+        Ok(())
+    }
+
+    pub async fn has_models(&self, server: &str) -> bool {
+        self.models.read().await.contains_key(server)
+    }
+}
+
+#[async_trait]
+impl PricingConfigSource for SqlitePricingConfigSource {
+    async fn resolve(&self, server_name: &str) -> Result<Option<PricingModel>, CostError> {
+        Ok(self
+            .models
+            .read()
+            .await
+            .get(server_name)
+            .and_then(|models| models.get(&None))
+            .cloned())
+    }
+
+    async fn resolve_tool(
+        &self,
+        server_name: &str,
+        tool_name: &str,
+    ) -> Result<Option<PricingModel>, CostError> {
+        Ok(self
+            .models
+            .read()
+            .await
+            .get(server_name)
+            .and_then(|models| {
+                models
+                    .get(&Some(tool_name.to_owned()))
+                    .or_else(|| models.get(&None))
+            })
+            .cloned())
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CostEventFilter {
+    pub server_name: Option<String>,
+    pub tool_name: Option<String>,
+    pub status: Option<CallStatus>,
+    pub from_timestamp: Option<i64>,
+    pub to_timestamp: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tenant {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerConfig {
+    pub name: String,
+    pub transport: String,
+    pub command: Option<String>,
+    pub args_json: Option<String>,
+    pub url: Option<String>,
+    pub pricing_model_id: Option<String>,
+    pub enabled: bool,
+}
+
+impl SqliteStore {
+    pub async fn seed_pricing(
+        &self,
+        server: &str,
+        tool: Option<&str>,
+        model: &PricingModel,
+        timestamp: i64,
+    ) -> Result<(), StorageError> {
+        if server.trim().is_empty() || tool.is_some_and(|tool| tool.trim().is_empty()) {
+            return Err(invalid("server and tool names must not be empty"));
+        }
+        let model = serde_json::to_string(model).map_err(storage_error)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut tx = self.pool.begin().await.map_err(storage_error)?;
+        sqlx::query!("INSERT INTO pricing_models (id, server_name, tool_name, model_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET model_json = excluded.model_json, updated_at = excluded.updated_at", id, server, tool, model, timestamp, timestamp)
+            .execute(&mut *tx).await.map_err(storage_error)?;
+        if tool.is_none() {
+            sqlx::query!("UPDATE server_config SET pricing_model_id = (SELECT id FROM pricing_models WHERE server_name = ? AND tool_name IS NULL) WHERE name = ?", server, server)
+                .execute(&mut *tx).await.map_err(storage_error)?;
+        }
+        tx.commit().await.map_err(storage_error)?;
+        Ok(())
+    }
+
+    pub async fn list_cost_events(
+        &self,
+        tenant_id: &str,
+        filter: CostEventFilter,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<CostEvent>, i64), StorageError> {
+        if limit < 0 || offset < 0 {
+            return Err(invalid("limit and offset must be non-negative"));
+        }
+        let status = filter.status.map(status_text);
+        let mut tx = self.pool.begin().await.map_err(storage_error)?;
+        let count = sqlx::query!("SELECT COUNT(*) AS \"count!: i64\" FROM cost_events WHERE tenant_id = ? AND (? IS NULL OR server_name = ?) AND (? IS NULL OR tool_name = ?) AND (? IS NULL OR status = ?) AND (? IS NULL OR timestamp >= ?) AND (? IS NULL OR timestamp <= ?)", tenant_id, filter.server_name, filter.server_name, filter.tool_name, filter.tool_name, status, status, filter.from_timestamp, filter.from_timestamp, filter.to_timestamp, filter.to_timestamp)
+            .fetch_one(&mut *tx).await.map_err(storage_error)?.count;
+        let rows = sqlx::query!("SELECT tool_call_id, tenant_id, trace_id, span_id, server_name, tool_name, caller_subject, caller_email, caller_role, pricing_model_json, cost_source, cost_micro_cents, latency_ms, status, timestamp FROM cost_events WHERE tenant_id = ? AND (? IS NULL OR server_name = ?) AND (? IS NULL OR tool_name = ?) AND (? IS NULL OR status = ?) AND (? IS NULL OR timestamp >= ?) AND (? IS NULL OR timestamp <= ?) ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?", tenant_id, filter.server_name, filter.server_name, filter.tool_name, filter.tool_name, status, status, filter.from_timestamp, filter.from_timestamp, filter.to_timestamp, filter.to_timestamp, limit, offset)
+            .fetch_all(&mut *tx).await.map_err(storage_error)?;
+        tx.commit().await.map_err(storage_error)?;
+        let events = rows
+            .into_iter()
+            .map(|row| {
+                Ok(CostEvent {
+                    tool_call_id: row.tool_call_id,
+                    tenant_id: row.tenant_id,
+                    trace_id: Some(row.trace_id),
+                    span_id: Some(row.span_id),
+                    server_name: row.server_name,
+                    tool_name: row.tool_name,
+                    caller: CallerIdentity {
+                        subject: row.caller_subject,
+                        email: row.caller_email,
+                        role: row.caller_role,
+                    },
+                    pricing_model: row
+                        .pricing_model_json
+                        .as_deref()
+                        .map(serde_json::from_str)
+                        .transpose()
+                        .map_err(storage_error)?,
+                    cost_source: match row.cost_source.as_str() {
+                        "annotation" => CostSource::Annotation,
+                        "pricing_model" => CostSource::PricingModel,
+                        _ => return Err(invalid("invalid cost source")),
+                    },
+                    cost_micro_cents: row.cost_micro_cents,
+                    latency_ms: u64::try_from(row.latency_ms).map_err(storage_error)?,
+                    status: match row.status.as_str() {
+                        "ok" => CallStatus::Ok,
+                        "error" => CallStatus::Error,
+                        "timeout" => CallStatus::Timeout,
+                        _ => return Err(invalid("invalid status")),
+                    },
+                    timestamp: row.timestamp,
+                })
+            })
+            .collect::<Result<Vec<_>, StorageError>>()?;
+        Ok((events, count))
+    }
+
+    pub async fn cost_summary_by_server(
+        &self,
+        tenant_id: &str,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<(String, i64)>, StorageError> {
+        Ok(sqlx::query!("SELECT server_name, SUM(cost_micro_cents) AS \"total!: i64\" FROM cost_events WHERE tenant_id = ? AND timestamp BETWEEN ? AND ? GROUP BY server_name ORDER BY server_name", tenant_id, from, to)
+            .fetch_all(&self.pool).await.map_err(storage_error)?.into_iter().map(|r| (r.server_name, r.total)).collect())
+    }
+
+    pub async fn cost_summary_by_tool(
+        &self,
+        tenant_id: &str,
+        server_name: &str,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<(String, i64)>, StorageError> {
+        Ok(sqlx::query!("SELECT tool_name, SUM(cost_micro_cents) AS \"total!: i64\" FROM cost_events WHERE tenant_id = ? AND server_name = ? AND timestamp BETWEEN ? AND ? GROUP BY tool_name ORDER BY tool_name", tenant_id, server_name, from, to)
+            .fetch_all(&self.pool).await.map_err(storage_error)?.into_iter().map(|r| (r.tool_name, r.total)).collect())
+    }
+
+    pub async fn cost_summary_by_caller(
+        &self,
+        tenant_id: &str,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<(String, i64)>, StorageError> {
+        Ok(sqlx::query!("SELECT caller_subject, SUM(cost_micro_cents) AS \"total!: i64\" FROM cost_events WHERE tenant_id = ? AND timestamp BETWEEN ? AND ? GROUP BY caller_subject ORDER BY caller_subject", tenant_id, from, to)
+            .fetch_all(&self.pool).await.map_err(storage_error)?.into_iter().map(|r| (r.caller_subject, r.total)).collect())
+    }
+
+    pub async fn get_tenant(&self, id: &str) -> Result<Option<Tenant>, StorageError> {
+        sqlx::query_as!(
+            Tenant,
+            "SELECT id, name, created_at FROM tenants WHERE id = ?",
+            id
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_error)
+    }
+
+    pub async fn register_server(&self, config: &ServerConfig) -> Result<(), StorageError> {
+        let mut tx = self.pool.begin().await.map_err(storage_error)?;
+        sqlx::query!("INSERT INTO server_config (name, transport, command, args_json, url, pricing_model_id, enabled) VALUES (?, ?, ?, ?, ?, (SELECT id FROM pricing_models WHERE server_name = ? AND tool_name IS NULL), ?) ON CONFLICT(name) DO UPDATE SET transport=excluded.transport, command=excluded.command, args_json=excluded.args_json, url=excluded.url, pricing_model_id=excluded.pricing_model_id, enabled=excluded.enabled",
+            config.name, config.transport, config.command, config.args_json, config.url, config.name, config.enabled)
+            .execute(&mut *tx).await.map_err(storage_error)?;
+        tx.commit().await.map_err(storage_error)?;
+        Ok(())
+    }
+
+    pub async fn list_servers(&self) -> Result<Vec<ServerConfig>, StorageError> {
+        sqlx::query_as!(ServerConfig, "SELECT name, transport, command, args_json, url, pricing_model_id, enabled AS \"enabled!: bool\" FROM server_config ORDER BY name").fetch_all(&self.pool).await.map_err(storage_error)
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+    use crate::phase4_tests::event;
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+    use std::sync::{Arc, atomic::Ordering};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn locked_file_transaction_exercises_busy_retry() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(file.path())
+                    .journal_mode(SqliteJournalMode::Wal)
+                    .foreign_keys(true)
+                    .busy_timeout(Duration::ZERO),
+            )
+            .await
+            .unwrap();
+        crate::MIGRATOR.run(&pool).await.unwrap();
+        let store = SqliteStore { pool };
+        let mut lock = store.pool().begin().await.unwrap();
+        sqlx::query!("INSERT INTO tenants VALUES ('lock','lock',0)")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let sink = Arc::new(SqliteCostSink::new(&store));
+        let writer = {
+            let sink = sink.clone();
+            tokio::spawn(async move { sink.record(event(42)).await })
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while sink.retry_count.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        lock.commit().await.unwrap();
+        writer.await.unwrap().unwrap();
+        assert!(sink.retry_count.load(Ordering::SeqCst) >= 1);
+        assert_eq!(
+            store
+                .list_cost_events("default", CostEventFilter::default(), 10, 0)
+                .await
+                .unwrap(),
+            (vec![event(42)], 1)
+        );
+        store.close().await;
+    }
+}

@@ -37,3 +37,20 @@ entire warning category.
 - Open pull requests as drafts against main. Explain the design, tradeoffs,
   limitations and test results.
 - Obtain human review and passing CI before merge. Do not merge your own draft.
+
+
+### SQLite query metadata
+
+After changing schema or compile-time SQL queries, apply the embedded SQLx
+migrations to a fresh scratch database, then regenerate the checked-in
+`.sqlx/` metadata from the workspace root using the matching SQLx 0.9.1 CLI:
+
+```sh
+export DATABASE_URL=sqlite:///tmp/mcp-lens-prepare.db
+cargo sqlx database create
+cargo sqlx migrate run --source crates/mcp-lens-storage-sqlite/migrations
+cargo sqlx prepare --workspace -- --all-targets
+```
+
+Review the generated metadata with the migration and test changes. Normal
+builds use offline metadata and do not require a live database.
