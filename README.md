@@ -155,7 +155,7 @@ Copy [`mcp-lens.example.toml`](mcp-lens.example.toml) to `mcp-lens.toml` and adj
 | `shutdown.grace_ms` | `MCP_LENS_SHUTDOWN_GRACE_MS` | `30000`; must be positive |
 | `timeout.downstream_ms` | `MCP_LENS_TIMEOUT_MS` | `30000`; positive |
 
-The standard OTLP exporter environment, including `OTEL_EXPORTER_OTLP_HEADERS`, remains supported. Effective configuration is logged at `INFO` with URL credentials and query strings removed, child argument values omitted, and exporter headers never logged.
+The standard OTLP exporter environment, including `OTEL_EXPORTER_OTLP_HEADERS`, remains supported. When both are set, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` wins over the generic `OTEL_EXPORTER_OTLP_ENDPOINT`; the generic base must not contain a query or fragment and receives the `/v1/traces` suffix. The primary MCP_LENS_HOST, MCP_LENS_DB_PATH and MCP_LENS_SERVICE_NAME variables take precedence over their legacy or OTEL aliases. Effective configuration is logged at `INFO` with URL origins only, child command presence and argument count (not values), and no exporter headers. Malformed TOML diagnostics report an input location rather than echoing source containing credentials. Runtime downstream error text and dashboard server configuration can still contain sensitive data; protect access.
 
 **Servers.** Each `[[servers]]` entry has a unique `name` slug (1-64 ASCII letters, digits, hyphens or underscores; cannot start with a hyphen), `transport` (`stdio` or `http`), and optional `enabled` (default `true`). Stdio requires `command` and accepts an optional `args` array. HTTP requires an absolute HTTP(S) `url`. Enable one or more TOML servers; startup requires at least one. Historical database registry rows are displayed but do not select active downstreams.
 
@@ -203,7 +203,7 @@ All costs are signed 64-bit integers in micro-cents, non-negative: `1 USD = 100 
 | Fixed | `$0.001` per call: `100,000` micro-cents | Each call costs `100,000` micro-cents regardless of elapsed time |
 | Duration | `$0.05` per second: `5,000,000` micro-cents per second | A 1,500 ms span costs `7,500,000` micro-cents (`$0.075`) |
 
-Rates are per million tokens so fractional per-token prices remain representable. Token buckets round separately (round-half-up) and are added with checked arithmetic. Duration uses the span start/end timestamps truncated to milliseconds and rounds `duration_ms * rate / 1000` half-up. Arithmetic uses checked `i128` intermediates and rejects results that cannot fit in `i64`.
+Rates are per million tokens so fractional per-token prices remain representable. Token buckets round separately (round-half-up) and are added with checked arithmetic. Duration uses the elapsed span time truncated to whole milliseconds and rounds `duration_ms * rate / 1000` half-up. Arithmetic uses checked `i128` intermediates and rejects results that cannot fit in `i64`.
 
 ### Downstream annotations
 
@@ -255,7 +255,7 @@ Dashboard responses are not cached and carry a restrictive Content Security Poli
 All endpoints share the MCP listener and existing Host validation.
 
 - `GET /healthz` returns 200 while the process serves requests. No storage or downstream calls are made.
-- `GET /readyz` returns 200 with JSON when the gateway is initialized, accepting work, SQLite responds, and at least one downstream is enabled; otherwise 503. The `servers` array lists each configured server with its name, enabled flag and last-probe status (`up`, `down`, `disabled`). Unavailable enabled servers appear in `failed_checks` as `downstream:<name>` without forcing the whole gateway unready under the enabled-server rule.
+- `GET /readyz` returns 200 with JSON when the gateway is initialized, accepting work, SQLite returns the seeded default tenant in a bounded 250 ms storage-only query, and at least one downstream is enabled; otherwise 503. The `servers` array lists each configured server with its name, enabled flag and last-probe status (`up`, `down`, `disabled`). Unavailable enabled servers appear in `failed_checks` as `downstream:<name>` without forcing the whole gateway unready under the enabled-server rule.
 - `GET /metrics` emits Prometheus text with `Cache-Control: no-store`:
   - `mcp_lens_tool_calls_total{server,tool,status}`
   - `mcp_lens_cost_micro_cents_total{server,tool}`
@@ -266,17 +266,17 @@ Counters are in-process and reset on restart. Event-derived values may briefly l
 
 ### Storage and retention
 
-The embedded ordered SQLx migrations preserve legacy `request_spans`, create and seed `tenants` with `default`, add `cost_events` and correlated OTel `spans`, and create `pricing_models` and `server_config`. Migration failure stops startup. SQLite uses WAL, NORMAL synchronous mode, foreign keys on every connection, and a five-second busy timeout. The in-memory database uses a shared cache, is for testing only, and loses all data on restart. Keep file databases on a local writable filesystem; do not share WAL files over a network filesystem.
+The embedded ordered SQLx migrations preserve legacy `request_spans`, create and seed `tenants` with `default`, add `cost_events` and correlated OTel `spans`, and create `pricing_models` and `server_config`. Migration failure stops startup. Gateway startup database open/migration and registry/cache initialization each have a 30-second application-level deadline. SQLite uses WAL, NORMAL synchronous mode, foreign keys on every connection, and a five-second busy timeout. The in-memory database uses a shared cache, is for testing only, and loses all data on restart. Keep file databases on a local writable filesystem; do not share WAL files over a network filesystem.
 
 Back up the database with SQLite's online backup facility or stop the gateway cleanly before copying a database file. Do not copy only the main database file while a WAL writer is active. Test restoration and restrict file permissions to the gateway operator.
 
-Cost inserts use transactions and retry `SQLITE_BUSY` / `SQLITE_LOCKED` three times after 10, 50, and 250 ms. The SQLite sink has a 30-second deadline instead of the transient sink's 100 ms. Responses do not wait for cost persistence; graceful shutdown drains pending costs and flushes spans before closing the pool. Abrupt failure, export queue saturation, or permanent storage errors can lose pending observations - there is no durable outbox or exactly-once delivery guarantee.
+Dashboard response preparation is bounded by 10 seconds (HTTP 503 on timeout), legacy HTTP request span writes by 5 seconds, and the SQLite span exporter by 10 seconds per batch. Cost inserts use transactions and retry `SQLITE_BUSY` / `SQLITE_LOCKED` three times after 10, 50, and 250 ms. The SQLite sink has a 30-second deadline instead of the transient sink's 100 ms. Responses do not wait for cost persistence; graceful shutdown drains pending costs and flushes spans before closing the pool. Abrupt failure, export queue saturation, or permanent storage errors can lose pending observations - there is no durable outbox or exactly-once delivery guarantee.
 
-Retention runs hourly by default, deleting rows strictly older than the cutoff in transactions of at most 10,000 rows per table, logging each nonempty batch. It also prunes legacy HTTP request spans. Set days to `0` for unlimited retention. Deletion makes pages reusable but does not shrink the database file. Pricing and tenant rows are not pruned.
+Retention runs hourly by default with a 30-second pass deadline, deleting rows strictly older than the cutoff in transactions of at most 10,000 rows per table, logging each nonempty batch. A timed-out pass can resume at the next interval; previously committed batches remain deleted. It also prunes legacy HTTP request spans. Set days to `0` for unlimited retention. Deletion makes pages reusable but does not shrink the database file. Pricing and tenant rows are not pruned.
 
 ### Graceful shutdown
 
-SIGTERM and SIGINT stop admission of new tool calls and stop the HTTP listener. In-flight tool calls across all servers share one grace period; at expiry, outstanding calls are cancelled, log a WARN, and receive a shutdown JSON-RPC error. All session managers are cancelled and downstream transports are closed concurrently, not with a separate grace period per server. Normal drain exits with code 0; forced cancellation or transport cleanup exceeding the shared bound exits non-zero. The existing fixed, bounded cancellation-response cleanup and final pending cost/OTLP flush remain (final persistence is not a per-server grace period).
+SIGTERM and SIGINT stop admission of new tool calls and stop the HTTP listener. In-flight tool calls across all servers share one grace period; at expiry, outstanding calls are cancelled, log a WARN, and receive a shutdown JSON-RPC error. All session managers are cancelled and downstream transports are closed concurrently, not with a separate grace period per server. Normal drain exits with code 0; forced cancellation or transport cleanup exceeding the shared bound exits non-zero. The existing fixed, bounded cancellation-response cleanup and final pending cost/OTLP flush remain (final persistence is not a per-server grace period). Retention shutdown waits at most 5 seconds, cost drain 35 seconds, SDK shutdown defaults to 5 seconds per span processor, and SQLite pool close 10 seconds. Failed drain or cleanup produces a nonzero exit. These are application-level async bounds, not a guarantee that a kernel-blocked disk syscall or runtime thread can be forcibly interrupted.
 
 ### JSON logging
 
@@ -316,7 +316,7 @@ This single-binary gateway has no built-in authentication or TLS. Deploy behind 
 - The ready endpoint reports last initialization probe status; an established session can subsequently fail independently. Cleanup is bounded, but arbitrary external task cancellation can bypass an explicit probe close. The shutdown grace covers the shared drain, not a strict whole-process deadline including response cleanup and final telemetry flush.
 - Server names must be path-safe slugs; historical non-slug database records are readable but are not automatically renamed. See the upgrade instructions above.
 - Cost/trace persistence is asynchronous and best-effort on permanent sink/export errors or abrupt process termination; there is no durable outbox or exactly-once guarantee. Pricing and registry updates are additive, not subtractive. Caller identity and downstream pricing annotations are not independently verified. An independently cancelled request may end its span without submitting a cost event.
-- Cost events store non-negative signed 64-bit amounts. Very large individual prices can sum beyond SQLite's signed 64-bit aggregate range, causing summary queries to fail instead of returning a total; the legacy HTTP-cost aggregate can also affect readiness. Use realistic rates and trusted annotations. Aggregate overflow and a storage-only readiness probe require hardening before release.
+- Cost events store non-negative signed 64-bit amounts. Very large individual prices can sum beyond SQLite's signed 64-bit aggregate range, causing summary queries to fail instead of returning a total; the legacy HTTP-cost aggregate can also fail. Readiness uses a storage-only probe and is independent of aggregate sums. Use realistic rates and trusted annotations. Exact aggregate totals beyond the signed 64-bit storage/API representation require a wider accounting design before release.
 
 <h2 align="center">Development</h2>
 

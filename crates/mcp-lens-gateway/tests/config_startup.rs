@@ -261,3 +261,18 @@ cost_micro_cents = 1
     );
     store.close().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn non_utf8_cli_argument_returns_error_without_panicking() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    let output = Command::new(env!("CARGO_BIN_EXE_mcp-lens-gateway"))
+        .arg(OsString::from_vec(vec![0xff]))
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("CLI arguments must be valid UTF-8"));
+    assert!(!stderr.contains("panicked"));
+}

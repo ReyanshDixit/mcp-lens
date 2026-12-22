@@ -383,3 +383,61 @@ async fn configured_nonloopback_host_initializes_mcp_session() {
         assert!(result.get("result").is_some(), "{host}: {result}");
     }
 }
+
+#[tokio::test]
+async fn readiness_checks_storage_not_overflowing_legacy_aggregates() {
+    let provider = SdkTracerProvider::builder().build();
+    let gateway = state(8080, fixture(), &provider).await;
+    let store = gateway.store.clone();
+    for _ in 0..2 {
+        sqlx::query("INSERT INTO request_spans(method,status,duration_micros,cost_microusd) VALUES ('POST',200,1,?)")
+            .bind(i64::MAX)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+    assert!(store.summary().await.is_err());
+    let app = build_operational_app(
+        gateway,
+        price(Arc::new(InMemoryCostSink::default())),
+        Operations::default(),
+    );
+    let probe = || {
+        Request::builder()
+            .uri("/readyz")
+            .header("host", "127.0.0.1:8080")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let response = app.clone().oneshot(probe()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    store.close().await;
+    let response = app.oneshot(probe()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = to_bytes(response.into_body(), 65536).await.unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert!(
+        body["failed_checks"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("storage_reachable"))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn dashboard_request_deadline_is_bounded() {
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async { std::future::pending::<StatusCode>().await }),
+        )
+        .layer(middleware::from_fn(dashboard_deadline));
+    let start = tokio::time::Instant::now();
+    let response = app
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(start.elapsed(), Duration::from_secs(10));
+}

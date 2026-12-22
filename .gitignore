@@ -3,6 +3,8 @@
 *.sqlite-shm
 *.sqlite-wal
 .env
+.env.*
+!.env.example
 
 *.db
 *.db-shm

@@ -307,6 +307,22 @@ impl SqliteStore {
         if server.trim().is_empty() || tool.is_some_and(|tool| tool.trim().is_empty()) {
             return Err(invalid("server and tool names must not be empty"));
         }
+        let valid = match model {
+            PricingModel::Token {
+                prompt_rate_per_million_micro_cents,
+                completion_rate_per_million_micro_cents,
+            } => {
+                *prompt_rate_per_million_micro_cents >= 0
+                    && *completion_rate_per_million_micro_cents >= 0
+            }
+            PricingModel::Fixed { cost_micro_cents } => *cost_micro_cents >= 0,
+            PricingModel::Duration {
+                rate_per_second_micro_cents,
+            } => *rate_per_second_micro_cents >= 0,
+        };
+        if !valid {
+            return Err(invalid("pricing rates must be non-negative"));
+        }
         let model = serde_json::to_string(model).map_err(storage_error)?;
         let id = uuid::Uuid::new_v4().to_string();
         let mut tx = self.pool.begin().await.map_err(storage_error)?;

@@ -161,6 +161,7 @@ async fn probe_downstream(downstream: &Downstream, bound: Duration) -> Result<()
         }
         Downstream::Http { url } => {
             let client = reqwest::Client::builder()
+                .connect_timeout(bound)
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|e| e.to_string())?;
@@ -224,7 +225,12 @@ async fn probe_transport<T: Transport<RoleClient>>(
         }
     })
     .await;
-    let _ = timeout(Duration::from_millis(100), transport.close()).await;
+    if !matches!(
+        timeout(Duration::from_millis(100), transport.close()).await,
+        Ok(Ok(()))
+    ) {
+        tracing::warn!("downstream probe transport did not close cleanly");
+    }
     result.map_err(|_| "downstream initialization probe timed out".to_owned())?
 }
 
@@ -317,8 +323,12 @@ impl Registry {
                 self.rate_microusd,
             )
         });
-        if let Err(error) = self.store.record(&span).await {
-            tracing::error!(server_name = %name, %error, "failed to persist request span");
+        match timeout(Duration::from_secs(5), self.store.record(&span)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::error!(server_name = %name, %error, "failed to persist request span")
+            }
+            Err(_) => tracing::warn!(server_name = %name, "request span persistence timed out"),
         }
         response
     }

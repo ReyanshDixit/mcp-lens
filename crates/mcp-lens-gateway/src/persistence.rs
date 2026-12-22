@@ -6,18 +6,30 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime},
 };
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::{sync::watch, task::JoinHandle, time::timeout};
 
 type AppError = Box<dyn std::error::Error + Send + Sync>;
 
 pub async fn open_store(config: &crate::config::Storage) -> Result<Arc<SqliteStore>, AppError> {
-    match SqliteStore::open_with_max(&config.db_path, config.max_connections).await {
-        Ok(store) => Ok(Arc::new(store)),
-        Err(error) => {
+    match timeout(
+        Duration::from_secs(30),
+        SqliteStore::open_with_max(&config.db_path, config.max_connections),
+    )
+    .await
+    {
+        Ok(Ok(store)) => Ok(Arc::new(store)),
+        Ok(Err(error)) => {
             tracing::error!(%error, "SQLite startup or migration failed");
             Err(error.into())
         }
+        Err(_) => Err("SQLite startup or migration timed out".into()),
     }
+}
+
+pub async fn close_store(store: &SqliteStore) -> Result<(), AppError> {
+    timeout(Duration::from_secs(10), store.close())
+        .await
+        .map_err(|_| "SQLite pool close timed out".into())
 }
 
 #[cfg(test)]
@@ -104,16 +116,18 @@ pub async fn seed_pricing(
     let tool = tool.ok_or("missing --tool")?;
     let model: PricingModel = serde_json::from_str(&model.ok_or("missing --model")?)?;
     let store = open_store(config).await?;
-    let result = store
-        .seed_pricing(
+    let result = timeout(
+        Duration::from_secs(30),
+        store.seed_pricing(
             &server,
             (tool != "*").then_some(tool.as_str()),
             &model,
             epoch_millis(SystemTime::now())?,
-        )
-        .await;
-    store.close().await;
-    result?;
+        ),
+    )
+    .await;
+    close_store(&store).await?;
+    result.map_err(|_| "SQLite pricing seed timed out")??;
     tracing::info!(%server, %tool, "pricing model seeded");
     Ok(())
 }
@@ -150,13 +164,17 @@ impl RetentionConfig {
                         let result = tokio::select! {
                             biased;
                             _ = stopped.changed() => break,
-                            result = async {
+                            result = timeout(Duration::from_secs(30), async {
                                 let now = epoch_millis(SystemTime::now())?;
                                 let cutoff = now.saturating_sub((self.days * 86_400_000) as i64);
                                 store.retain_before(cutoff).await
-                            } => result,
+                            }) => result,
                         };
-                        if let Err(error) = result { tracing::warn!(%error, "retention failed"); }
+                        match result {
+                            Ok(Ok(_)) => {},
+                            Ok(Err(error)) => tracing::warn!(%error, "retention failed"),
+                            Err(_) => tracing::warn!("retention pass timed out"),
+                        }
                     }
                 }
             }

@@ -6,3 +6,9 @@ target
 
 *.db
 *.db-*
+
+.env
+.env.*
+**/.env
+**/.env.*
+mcp-lens.toml

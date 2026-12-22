@@ -534,3 +534,43 @@ async fn migrates_original_file_without_losing_http_spans() {
     assert!(store.get_tenant("default").await.unwrap().is_some());
     store.close().await;
 }
+
+#[tokio::test]
+async fn pricing_seed_rejects_negative_rates_without_overwriting_existing_model() {
+    let store = SqliteStore::open(":memory:").await.unwrap();
+    let model = PricingModel::Fixed {
+        cost_micro_cents: 1,
+    };
+    store
+        .seed_pricing("fixture", None, &model, NOW)
+        .await
+        .unwrap();
+    for invalid in [
+        PricingModel::Token {
+            prompt_rate_per_million_micro_cents: -1,
+            completion_rate_per_million_micro_cents: 1,
+        },
+        PricingModel::Token {
+            prompt_rate_per_million_micro_cents: 1,
+            completion_rate_per_million_micro_cents: -1,
+        },
+        PricingModel::Fixed {
+            cost_micro_cents: -1,
+        },
+        PricingModel::Duration {
+            rate_per_second_micro_cents: -1,
+        },
+    ] {
+        let error = store
+            .seed_pricing("fixture", None, &invalid, NOW + 1)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("pricing rates must be non-negative")
+        );
+    }
+    let cached = SqlitePricingConfigSource::load(&store).await.unwrap();
+    assert_eq!(cached.resolve("fixture").await.unwrap(), Some(model));
+}
