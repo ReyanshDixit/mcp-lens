@@ -111,7 +111,7 @@ The standard OTLP exporter environment, including `OTEL_EXPORTER_OTLP_HEADERS`, 
 
 **Servers.** Each `[[servers]]` entry has a unique `name` slug (1-64 ASCII letters, digits, hyphens or underscores; cannot start with a hyphen), `transport` (`stdio` or `http`), and optional `enabled` (default `true`). Stdio requires `command` and accepts an optional `args` array. HTTP requires an absolute HTTP(S) `url`. Enable one or more TOML servers; startup requires at least one. Historical database registry rows are displayed but do not select active downstreams.
 
-**Environment-only deployments.** Set exactly one of `MCP_LENS_DOWNSTREAM_HTTP` or `MCP_LENS_DOWNSTREAM_COMMAND`; the latter accepts `MCP_LENS_DOWNSTREAM_ARGS` as a JSON array. `MCP_LENS_SERVER_NAME` defaults to `downstream` and follows the same slug constraint. These legacy variables select one active downstream instead of the TOML selection. Combining a legacy transport override with more than one TOML server entry is an error, even if other entries are disabled; multi-server deployments use TOML. When a legacy override selects a different name from the one TOML entry, that entry is registered as disabled and only the legacy server is routable.
+**Environment-only deployments.** Set exactly one of `MCP_LENS_DOWNSTREAM_HTTP` or `MCP_LENS_DOWNSTREAM_COMMAND`; the latter accepts `MCP_LENS_DOWNSTREAM_ARGS` as a JSON array. `MCP_LENS_SERVER_NAME` defaults to `downstream` and follows the same slug constraint. These legacy variables select one active downstream instead of the TOML selection. Combining a legacy transport override with more than one TOML server entry is an error, even if other entries are disabled; multi-server deployments use TOML. When a legacy override selects a different name from the one TOML entry, that entry is registered as disabled and only the legacy server is routable. A name-only override (without either transport override) is also materialized and slug-validated when exactly one TOML server is enabled; it renames that routed server. With multiple or zero enabled TOML servers, a nonempty name-only override has no routing effect and is not slug-validated. An empty or whitespace-only override is rejected, and zero enabled servers still fails startup.
 
 ### Multi-server routing
 The MCP listener base path is `listener.mcp_path` (default `/mcp`). For servers named `fs` and `db`, clients connect to `/mcp/fs` or `/mcp/db`. Server names are validated path-safe slugs; URL encoding is not a workaround for invalid names. One independent rmcp service and session manager per server isolates sessions and request IDs; a client token issued on one server is not valid on another. With exactly one enabled server, `/mcp` and its named endpoint share that service and session manager. When multiple servers are enabled, the bare base path returns 404 JSON (`multiple_servers`); if none are configured the router returns 404 (`not_configured`), although gateway startup rejects this configuration. Unknown names return 404 with `server_name` and the configured names; disabled servers return 404. Known unavailable servers return 503. These route rejections create no MCP sessions, request spans or cost events.
@@ -123,6 +123,21 @@ Enabled downstreams are checked concurrently on startup by a bounded MCP initial
 **Pricing.** Each `[[pricing]]` entry identifies a `server` and optionally a `tool` (omitted means the server-wide default). A `fixed` model uses `cost_micro_cents`, a `duration` model uses `rate_per_second_micro_cents`, and a `token` model requires both `prompt_rate_per_million_micro_cents` and `completion_rate_per_million_micro_cents`. All are nonnegative integers. TOML upserts run before loading the pricing cache; restart to apply changes.
 
 TOML configuration is **additive, not subtractive**: registry and pricing rows absent from the file remain in SQLite. Removing an entry from TOML does not remove its pricing; manage that explicitly in SQLite while the gateway is stopped.
+
+<h2 align="center">Upgrading to v1.0.0</h2>
+
+The release tightens downstream name validation for safe path-based routing. The corresponding CHANGELOG migration entry is:
+
+> Breaking configuration validation: downstream server names must be 1-64 ASCII letters, digits, hyphens or underscores, without a leading hyphen. Rename invalid `[[servers]].name` values (or `MCP_LENS_SERVER_NAME`), update corresponding `[[pricing]].server` entries and client endpoint paths. Historical database rows are preserved; no automatic data rename is performed.
+
+Before starting the upgraded gateway:
+
+1. Rename each invalid `[[servers]].name` (including names containing `/`, spaces, `.`, or any other disallowed character) to a unique slug of 1-64 ASCII letters, digits, hyphens or underscores, without a leading hyphen.
+2. Update every `[[pricing]].server` reference to the old name.
+3. Update `MCP_LENS_SERVER_NAME` if set.
+4. Update client endpoint paths from `/mcp/{old_name}` to `/mcp/{new_name}` (or use the configured MCP base path).
+
+Historical SQLite rows with non-slug names remain readable and displayed on the `/servers` dashboard page. No automatic data rename is performed. Startup fails fast if an invalid slug remains in the active configuration, with an error naming the invalid `servers.name` value and the expected slug constraint. Registry and pricing configuration is additive; historical rows are not automatically deleted.
 
 <h2 align="center">Cost attribution</h2>
 
