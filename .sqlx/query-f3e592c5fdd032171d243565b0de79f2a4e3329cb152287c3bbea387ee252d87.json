@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO spans (tenant_id, trace_id, span_id, parent_span_id, name, start_timestamp, end_timestamp, status, attributes_json) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (trace_id, span_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "f3e592c5fdd032171d243565b0de79f2a4e3329cb152287c3bbea387ee252d87"
+}

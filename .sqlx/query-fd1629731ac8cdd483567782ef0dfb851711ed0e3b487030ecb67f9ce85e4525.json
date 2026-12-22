@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM cost_events WHERE id IN (SELECT id FROM cost_events WHERE timestamp < ? ORDER BY timestamp, id LIMIT 10000)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "fd1629731ac8cdd483567782ef0dfb851711ed0e3b487030ecb67f9ce85e4525"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO request_spans (method,status,duration_micros,cost_microusd) VALUES ('POST',200,42,17)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "9d32f07da8d4cb3dccb4da14bd8ba6ea5c0357adfc56211932743e2a40f3319e"
+}

@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT server_name, tool_name, model_json FROM pricing_models",
+  "describe": {
+    "columns": [
+      {
+        "name": "server_name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pricing_models",
+            "name": "server_name"
+          }
+        }
+      },
+      {
+        "name": "tool_name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pricing_models",
+            "name": "tool_name"
+          }
+        }
+      },
+      {
+        "name": "model_json",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pricing_models",
+            "name": "model_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "5053fb9c39974fb07e7da809f9ae2c60bcf0ddf120c9e48b9c0d419d065ff37d"
+}

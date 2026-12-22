@@ -1,79 +1,174 @@
+mod costs;
+mod spans;
+pub use costs::{CostEventFilter, ServerConfig, SqliteCostSink, SqlitePricingConfigSource, Tenant};
+pub use spans::{SpanRecord, SqliteSpanExporter};
+
 use async_trait::async_trait;
 use mcp_lens_core::{RequestSpan, SpanStore, StorageError, Summary};
-use sqlx::SqlitePool;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
-use std::path::Path;
-use std::time::Duration;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::{SqlitePool, migrate::Migrator};
+use std::{
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
+pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+
+#[derive(Clone, Debug)]
 pub struct SqliteStore {
     pool: SqlitePool,
 }
 
-fn storage_error(error: sqlx::Error) -> StorageError {
+fn storage_error(error: impl std::error::Error + Send + Sync + 'static) -> StorageError {
     StorageError(Box::new(error))
+}
+
+pub fn epoch_millis(time: SystemTime) -> Result<i64, StorageError> {
+    let millis = match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => i128::try_from(duration.as_millis()).map_err(storage_error)?,
+        Err(error) => -i128::try_from(error.duration().as_millis()).map_err(storage_error)?,
+    };
+    i64::try_from(millis).map_err(storage_error)
 }
 
 impl SqliteStore {
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, StorageError> {
-        let options = SqliteConnectOptions::new()
-            .filename(path)
+        let max = match std::env::var("MCP_LENS_SQLITE_MAX_CONNECTIONS") {
+            Ok(value) => value.parse().map_err(storage_error)?,
+            Err(std::env::VarError::NotPresent) => 8,
+            Err(error) => return Err(storage_error(error)),
+        };
+        Self::open_with_max(path, max).await
+    }
+
+    pub async fn open_with_max(
+        path: impl AsRef<Path>,
+        max_connections: u32,
+    ) -> Result<Self, StorageError> {
+        if max_connections == 0 {
+            return Err(storage_error(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "maximum SQLite connections must be positive",
+            )));
+        }
+        let path = path.as_ref();
+        let mut options = SqliteConnectOptions::new()
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .foreign_keys(true)
             .busy_timeout(Duration::from_secs(5));
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
+        if path == Path::new(":memory:") {
+            options = options
+                .filename(format!("file:mcp-lens-{}", uuid::Uuid::new_v4()))
+                .in_memory(true)
+                .shared_cache(true);
+        } else {
+            options = options.filename(path);
+        }
+        let mut pool_options = SqlitePoolOptions::new()
+            .max_connections(max_connections)
+            .acquire_timeout(Duration::from_secs(5));
+        if path == Path::new(":memory:") {
+            pool_options = pool_options
+                .min_connections(1)
+                .idle_timeout(None)
+                .max_lifetime(None);
+        }
+        let pool = pool_options
             .connect_with(options)
             .await
             .map_err(storage_error)?;
-        sqlx::query(
-            "CREATE TABLE IF NOT EXISTS request_spans (
-                id INTEGER PRIMARY KEY,
-                method TEXT NOT NULL,
-                status INTEGER NOT NULL CHECK(status BETWEEN 100 AND 599),
-                duration_micros INTEGER NOT NULL CHECK(duration_micros >= 0),
-                cost_microusd INTEGER CHECK(cost_microusd >= 0),
-                recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )",
-        )
-        .execute(&pool)
-        .await
-        .map_err(storage_error)?;
+        if let Err(error) = MIGRATOR.run(&pool).await {
+            pool.close().await;
+            return Err(storage_error(error));
+        }
         Ok(Self { pool })
     }
+
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    pub async fn close(&self) {
+        self.pool.close().await;
+    }
+
+    pub async fn retain_before(&self, cutoff: i64) -> Result<RetentionResult, StorageError> {
+        let mut result = RetentionResult::default();
+        loop {
+            let mut tx = self.pool.begin().await.map_err(storage_error)?;
+            let deleted = sqlx::query!("DELETE FROM cost_events WHERE id IN (SELECT id FROM cost_events WHERE timestamp < ? ORDER BY timestamp, id LIMIT 10000)", cutoff)
+                .execute(&mut *tx).await.map_err(storage_error)?.rows_affected();
+            tx.commit().await.map_err(storage_error)?;
+            result.cost_events += deleted;
+            if deleted > 0 {
+                result.batches += 1;
+                tracing::info!(table = "cost_events", rows = deleted, "retention batch");
+            }
+            if deleted < 10000 {
+                break;
+            }
+        }
+        loop {
+            let mut tx = self.pool.begin().await.map_err(storage_error)?;
+            let deleted = sqlx::query!("DELETE FROM spans WHERE rowid IN (SELECT rowid FROM spans WHERE end_timestamp < ? ORDER BY end_timestamp, rowid LIMIT 10000)", cutoff)
+                .execute(&mut *tx).await.map_err(storage_error)?.rows_affected();
+            tx.commit().await.map_err(storage_error)?;
+            result.spans += deleted;
+            if deleted > 0 {
+                result.batches += 1;
+                tracing::info!(table = "spans", rows = deleted, "retention batch");
+            }
+            if deleted < 10000 {
+                break;
+            }
+        }
+        loop {
+            let mut tx = self.pool.begin().await.map_err(storage_error)?;
+            let deleted = sqlx::query!("DELETE FROM request_spans WHERE id IN (SELECT id FROM request_spans WHERE CAST(unixepoch(recorded_at) AS INTEGER) * 1000 < ? ORDER BY recorded_at, id LIMIT 10000)", cutoff)
+                .execute(&mut *tx).await.map_err(storage_error)?.rows_affected();
+            tx.commit().await.map_err(storage_error)?;
+            result.request_spans += deleted;
+            if deleted > 0 {
+                result.batches += 1;
+                tracing::info!(table = "request_spans", rows = deleted, "retention batch");
+            }
+            if deleted < 10000 {
+                break;
+            }
+        }
+        Ok(result)
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RetentionResult {
+    pub cost_events: u64,
+    pub spans: u64,
+    pub request_spans: u64,
+    pub batches: u64,
 }
 
 #[async_trait]
 impl SpanStore for SqliteStore {
     async fn record(&self, span: &RequestSpan) -> Result<(), StorageError> {
-        sqlx::query(
-            "INSERT INTO request_spans (method, status, duration_micros, cost_microusd)
-             VALUES (?, ?, ?, ?)",
-        )
-        .bind(&span.method)
-        .bind(i64::from(span.status))
-        .bind(span.duration_micros)
-        .bind(span.cost_microusd)
-        .execute(&self.pool)
-        .await
-        .map_err(storage_error)?;
+        let status = i64::from(span.status);
+        let mut tx = self.pool.begin().await.map_err(storage_error)?;
+        sqlx::query!("INSERT INTO request_spans (method, status, duration_micros, cost_microusd) VALUES (?, ?, ?, ?)", span.method, status, span.duration_micros, span.cost_microusd)
+            .execute(&mut *tx).await.map_err(storage_error)?;
+        tx.commit().await.map_err(storage_error)?;
         Ok(())
     }
 
     async fn summary(&self) -> Result<Summary, StorageError> {
-        let (requests, http_errors, attributed_requests, cost_microusd) =
-            sqlx::query_as::<_, (i64, i64, i64, i64)>(
-                "SELECT COUNT(*), COALESCE(SUM(status >= 400), 0),
-                        COUNT(cost_microusd), COALESCE(SUM(cost_microusd), 0)
-                 FROM request_spans",
-            )
-            .fetch_one(&self.pool)
-            .await
-            .map_err(storage_error)?;
+        let row = sqlx::query!("SELECT COUNT(*) AS \"requests!: i64\", COALESCE(SUM(status >= 400), 0) AS \"http_errors!: i64\", COUNT(cost_microusd) AS \"attributed_requests!: i64\", COALESCE(SUM(cost_microusd), 0) AS \"cost_microusd!: i64\" FROM request_spans")
+            .fetch_one(&self.pool).await.map_err(storage_error)?;
         Ok(Summary {
-            requests,
-            http_errors,
-            attributed_requests,
-            cost_microusd,
+            requests: row.requests,
+            http_errors: row.http_errors,
+            attributed_requests: row.attributed_requests,
+            cost_microusd: row.cost_microusd,
         })
     }
 }
@@ -101,3 +196,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod phase4_tests;

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM spans WHERE rowid IN (SELECT rowid FROM spans WHERE end_timestamp < ? ORDER BY end_timestamp, rowid LIMIT 10000)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "d0c4667f24ad22f6a9cc96c8eed1ec933dea660a91ad6c6416a87aa5e7f936da"
+}

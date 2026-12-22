@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM request_spans WHERE id IN (SELECT id FROM request_spans WHERE CAST(unixepoch(recorded_at) AS INTEGER) * 1000 < ? ORDER BY recorded_at, id LIMIT 10000)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "b025b342cbeb466a59a8434f32a25b0931e50884c9d64d53282297c0e1c01d70"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO tenants VALUES ('lock','lock',0)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "2ce5b9901f8d41e097d5e408da4bd3f09c8e4b48523283052bedd36cc5a78a93"
+}

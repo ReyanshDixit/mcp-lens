@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO server_config (name, transport, command, args_json, url, pricing_model_id, enabled) VALUES (?, ?, ?, ?, ?, (SELECT id FROM pricing_models WHERE server_name = ? AND tool_name IS NULL), ?) ON CONFLICT(name) DO UPDATE SET transport=excluded.transport, command=excluded.command, args_json=excluded.args_json, url=excluded.url, pricing_model_id=excluded.pricing_model_id, enabled=excluded.enabled",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "a4d442cb4059e38f26dac5d9a8e653ea7d2b02cefe680ca7589420286eb6d46e"
+}

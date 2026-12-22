@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE server_config SET pricing_model_id = (SELECT id FROM pricing_models WHERE server_name = ? AND tool_name IS NULL) WHERE name = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "f4e656c17ad6cdf992284357f279c127fb2b9ff26ce68161d96f0ceaa143231f"
+}

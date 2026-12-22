@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT name, transport, command, args_json, url, pricing_model_id, enabled AS \"enabled!: bool\" FROM server_config ORDER BY name",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "server_config",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "transport",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "server_config",
+            "name": "transport"
+          }
+        }
+      },
+      {
+        "name": "command",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "server_config",
+            "name": "command"
+          }
+        }
+      },
+      {
+        "name": "args_json",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "server_config",
+            "name": "args_json"
+          }
+        }
+      },
+      {
+        "name": "url",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "server_config",
+            "name": "url"
+          }
+        }
+      },
+      {
+        "name": "pricing_model_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "server_config",
+            "name": "pricing_model_id"
+          }
+        }
+      },
+      {
+        "name": "enabled!: bool",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "server_config",
+            "name": "enabled"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "b48188208cc2454410578c7d8638a003a4ff3c271593509f2c79130c69bbc888"
+}

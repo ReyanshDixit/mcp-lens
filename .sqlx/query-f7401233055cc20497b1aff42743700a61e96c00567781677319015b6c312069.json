@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT server_name, SUM(cost_micro_cents) AS \"total!: i64\" FROM cost_events WHERE tenant_id = ? AND timestamp BETWEEN ? AND ? GROUP BY server_name ORDER BY server_name",
+  "describe": {
+    "columns": [
+      {
+        "name": "server_name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cost_events",
+            "name": "server_name"
+          }
+        }
+      },
+      {
+        "name": "total!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "f7401233055cc20497b1aff42743700a61e96c00567781677319015b6c312069"
+}

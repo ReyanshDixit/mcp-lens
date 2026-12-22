@@ -14,5 +14,13 @@ async-trait.workspace = true
 mcp-lens-core.workspace = true
 sqlx.workspace = true
 
-[dev-dependencies]
 tokio.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+opentelemetry.workspace = true
+opentelemetry_sdk.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tempfile = "3"
