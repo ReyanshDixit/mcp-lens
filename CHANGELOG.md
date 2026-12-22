@@ -1,0 +1,52 @@
+# Changelog
+
+All notable changes to mcp-lens will be documented here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Historical 0.1.0 through 0.3.0 entries describe the merged phase milestones,
+not retroactively published tags or releases.
+
+## [Unreleased]
+
+### Added
+
+- Operational HTTP health, readiness, and Prometheus metrics endpoints.
+- Configurable graceful shutdown and structured JSON logging.
+- Startup warning when no cost pricing model is configured.
+- Dependency auditing, weekly dependency update configuration, and a multi-platform
+  release workflow with SHA256 checksums.
+- Non-root container packaging and operator and contributor documentation.
+
+### Changed
+
+- Consolidated trace and cost event correlation and end-to-end verification.
+
+### Security
+
+- Upgrade the SQLite dependency chain to address RUSTSEC-2026-0459 and
+  disable unused chrono support to remove RUSTSEC-2026-0543.
+
+## [0.3.0] - 2026-12-22
+
+### Added
+
+- Token, fixed, and duration pricing in integer micro-cents.
+- Downstream cost annotation parsing and caller identity attribution.
+- Cost events for successful, failed, and timed-out tool calls, with sink and
+  pricing source traits and in-memory implementations.
+
+## [0.2.0] - 2026-12-22
+
+### Added
+
+- MCP Streamable HTTP gateway with stdio and Streamable HTTP downstream transports.
+- Session-aware initialization, forwarding and downstream call timeouts.
+- W3C trace context propagation and OpenTelemetry tool call spans.
+
+## [0.1.0] - 2026-12-22
+
+### Added
+
+- Core, gateway, SQLite storage, and UI crates in a Cargo workspace.
+- Shared package metadata, pinned Rust toolchain, CI and Apache-2.0 licensing.

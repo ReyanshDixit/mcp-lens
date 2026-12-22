@@ -1,5 +1,6 @@
 pub mod cost;
 mod http_transport;
+pub mod operations;
 pub mod pricing;
 pub mod protocol;
 pub mod trace_context;

@@ -1,4 +1,5 @@
 use crate::cost::CostAttributor;
+use crate::operations::Operations;
 use crate::{http_transport::TraceHttpClient, trace_context::ToolSpan};
 use futures::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use opentelemetry_sdk::trace::SdkTracer;
@@ -33,6 +34,7 @@ use tokio::{
     sync::{OnceCell, mpsc, oneshot},
     time::{interval, timeout},
 };
+use tracing::Instrument;
 
 #[derive(Clone, Debug)]
 pub enum Downstream {
@@ -253,6 +255,7 @@ pub struct LensServer {
     session: OnceCell<DownstreamSession>,
     info: OnceCell<ServerConfig>,
     cost: CostAttributor,
+    operations: Operations,
 }
 
 impl LensServer {
@@ -261,8 +264,15 @@ impl LensServer {
         mut request: ClientRequest,
         context: RequestContext<RoleServer>,
     ) -> Reply {
+        let _inflight = if matches!(&request, ClientRequest::CallToolRequest(_)) {
+            Some(self.operations.enter().ok_or_else(|| {
+                ErrorData::new(ErrorCode(-32003), "Gateway is shutting down", None)
+            })?)
+        } else {
+            None
+        };
         let mut meta = context.meta.clone();
-        let cost_call = if let ClientRequest::CallToolRequest(call) = &request {
+        let mut cost_call = if let ClientRequest::CallToolRequest(call) = &request {
             let headers = context
                 .extensions
                 .get::<http::request::Parts>()
@@ -271,7 +281,7 @@ impl LensServer {
         } else {
             None
         };
-        let trace = if let ClientRequest::CallToolRequest(call) = &request {
+        let mut trace = if let ClientRequest::CallToolRequest(call) = &request {
             let session = context
                 .extensions
                 .get::<http::request::Parts>()
@@ -292,8 +302,16 @@ impl LensServer {
         } else {
             None
         };
+        let log_span = if let (Some(span), Some(call)) = (&mut trace, &mut cost_call) {
+            let (trace_id, span_id) = span.correlate(call.id());
+            let log = tracing::info_span!("mcp_tool_call", %trace_id, %span_id, tool_call_id = %call.id());
+            call.correlate(trace_id, span_id);
+            log
+        } else {
+            tracing::Span::none()
+        };
         *request.get_meta_mut() = meta;
-        let result = if matches!(request, ClientRequest::InitializeRequest(_)) {
+        let result = async { if matches!(request, ClientRequest::InitializeRequest(_)) {
             match DownstreamSession::open(&self.config, context.peer.clone()) {
                 Ok(session) => match session.call(request, context.id.clone()).await {
                     Ok(result @ ServerResult::InitializeResult(_)) => {
@@ -323,14 +341,23 @@ impl LensServer {
             }
         } else {
             match self.session.get() {
+                Some(session) if cost_call.is_some() => tokio::select! {
+                    biased;
+                    _ = self.operations.cancelled() => {
+                        self.operations.note_cancelled();
+                        tracing::warn!("in-flight tool call cancelled after shutdown grace period");
+                        Err(ErrorData::new(ErrorCode(-32003), "Gateway shutdown cancelled tool call", None))
+                    }
+                    response = session.call(request, context.id.clone()) => response,
+                },
                 Some(session) => session.call(request, context.id.clone()).await,
                 None => Err(ErrorData::invalid_request("Session not initialized", None)),
             }
-        };
+        }}.instrument(log_span.clone()).await;
         if let Some(span) = trace {
             let (start, end) = span.finish(&result);
             if let Some(call) = cost_call {
-                self.cost.submit(call, &result, start, end);
+                log_span.in_scope(|| self.cost.submit(call, &result, start, end));
             }
         }
         result
@@ -614,6 +641,15 @@ pub fn streamable_http(
     config: BrokerConfig,
     cost: CostAttributor,
 ) -> StreamableHttpService<LensServer, LocalSessionManager> {
+    streamable_http_with_operations(config, cost, Operations::default())
+}
+
+pub fn streamable_http_with_operations(
+    config: BrokerConfig,
+    cost: CostAttributor,
+    operations: Operations,
+) -> StreamableHttpService<LensServer, LocalSessionManager> {
+    let cost = cost.with_operations(operations.clone());
     StreamableHttpService::new(
         move || {
             Ok(LensServer {
@@ -621,6 +657,7 @@ pub fn streamable_http(
                 session: OnceCell::new(),
                 info: OnceCell::new(),
                 cost: cost.clone(),
+                operations: operations.clone(),
             })
         },
         Arc::new(LocalSessionManager::default()),

@@ -140,6 +140,159 @@ model without both token annotations produces a `MissingTokens` warning
 and a zero-cost event. This is a structural limitation of observing at the
 MCP layer, not a bug that a later phase will fix.
 
+## Architecture
+
+```text
+Agent
+  |
+  | Streamable HTTP request
+  v
+Axum listener and router -----> /healthz, /readyz, /metrics
+  |
+  v
+rmcp StreamableHttpService
+  |
+  +-- initialize: negotiate capabilities and create downstream session
+  |
+  +-- tools/call: extract caller identity and per-call trace context
+        |
+        +-- start OpenTelemetry span; inject downstream W3C context
+        |
+        +-----> stdio child / Streamable HTTP downstream
+        |                   |
+        |<------------------+ result / JSON-RPC error / timeout
+        |
+        +-- finish span ---------------------> OTLP collector
+        |         | trace_id, span_id, mcp.tool.call.id
+        |         v
+        |   checked pricing -> CostEvent -> CostSink
+        |                         |          +-- in-memory test sink
+        |                         |          +-- transient tracing sink
+        |                         +-----------> Prometheus counters
+        v
+Agent receives the original result or error
+```
+
+Tool invocation UUID remains the `CostEvent.tool_call_id` and is also the
+span's `mcp.tool.call.id` attribute. The event includes the exact `trace_id`
+and `span_id` from the existing span, preserving trace correlation without
+changing pricing or downstream wire behavior. HTTP caller headers come
+from the inbound request even when the downstream transport is stdio.
+Cost attribution remains asynchronous, so charging does not delay response
+delivery or extend the downstream timeout.
+
+## Production deployment
+
+The executable uses a single listener and a single configured downstream.
+Set one of the downstream variables and supply its arguments or URL as
+described below. Other operational variables have the indicated defaults;
+set them explicitly if you need different deployment values.
+
+| Environment variable | Default / purpose |
+| --- | --- |
+| `MCP_LENS_PATH` | `/mcp`; static MCP route, not an operational endpoint |
+| `MCP_LENS_PORT` | `8080`; TCP listener port |
+| `MCP_LENS_BIND_ADDR` | `127.0.0.1`; explicitly set `0.0.0.0` for container networking only behind an authenticated ingress |
+| `MCP_LENS_TIMEOUT_MS` | `30000`; downstream request deadline |
+| `MCP_LENS_LOG_FORMAT` | `text`; set `json` for timestamp, level, target, message and current-span trace_id/span_id when active |
+| `MCP_LENS_SHUTDOWN_GRACE_MS` | `30000`; zero is immediate cancellation |
+| `MCP_LENS_DOWNSTREAM_HTTP` | Required for HTTP downstream, e.g. `http://mcp-server:9000/mcp` |
+| `MCP_LENS_DOWNSTREAM_COMMAND` | Required for stdio downstream instead of HTTP |
+| `MCP_LENS_DOWNSTREAM_ARGS` | JSON array, defaults to `[]` |
+| `MCP_LENS_SERVER_NAME` | `downstream`; name for cost and metric labels |
+| `MCP_LENS_DATABASE` | `mcp-lens.sqlite`; legacy HTTP telemetry database |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP HTTP collector base URL, normally `http://127.0.0.1:4318` |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Optional exact trace exporter URL, normally ending in `/v1/traces` |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Optional OTLP collector credentials; protect them like other secrets |
+
+The executable currently configures the fallback zero fixed-rate pricing model
+and logs one startup WARN that unattributed costs will be recorded as zero.
+Valid explicit annotations still win. Full pricing registry configuration
+and authentication belong to later phases.
+
+### Health, readiness and metrics
+
+All endpoints share the MCP listener and existing Host validation.
+
+- `GET /healthz` returns HTTP 200 while the process serves requests; no storage
+  or downstream calls are made.
+- `GET /readyz` returns HTTP 200 and JSON status when the gateway is initialized,
+  accepting work, its SQLite storage responds, and the downstream registry
+  (currently the single validated configuration) is loaded. Otherwise it returns
+  HTTP 503 with a `failed_checks` array. The storage query is bounded to 250 ms.
+  Readiness is not a downstream connectivity probe: stdio has per-session
+  lifecycle and must not be spawned merely to check readiness. The downstream
+  can be unavailable even when its registry entry is loaded.
+- `GET /metrics` emits Prometheus text:
+  - `mcp_lens_tool_calls_total{server,tool,status}`: completed tool calls.
+  - `mcp_lens_cost_micro_cents_total{server,tool}`: attributed tool cost.
+  - `mcp_lens_request_duration_seconds{server,tool}`: cumulative histogram
+    buckets, sum and count for tool-call spans.
+  - `mcp_lens_inflight_requests`: currently admitted tool calls.
+  Counters are in-process and reset on restart. Event-derived values may
+  briefly lag a call response; this is not the billing ledger. Metric
+  label pairs are capped and overflow is grouped under `_other`.
+
+JSON logging includes trace_id, span_id and tool_call_id in the active
+tracing span fields, including cost processing and forced cancellation logs.
+Startup and unrelated logs do not have a tool-call trace context.
+
+### Graceful shutdown
+
+SIGTERM and SIGINT stop admission of new tool calls and stop the HTTP
+listener. In-flight calls are allowed to complete for the configured grace
+period. At expiry, outstanding calls are signaled to cancel, log a WARN
+and receive a shutdown JSON-RPC error when the connection remains open.
+Normal drain exits with code 0; forced cancellation exits non-zero. A short
+post-deadline cleanup gives cancelled calls a chance to emit span and cost
+events, then closes remaining streams. Pending cost work and the OTLP exporter
+are drained on exit; durable delivery is not guaranteed until Phase 4.
+
+### Container deployment
+
+```sh
+docker build -t mcp-lens .
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -e MCP_LENS_DOWNSTREAM_HTTP=http://mcp-server:9000/mcp \
+  -e OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 \
+  -v mcp-lens-data:/data mcp-lens
+```
+
+The distroless image runs as non-root, defaults to port 8080, and uses the
+binary's `healthcheck` command to probe its configured port at `/healthz`.
+The container can bind all interfaces for ingress; do not publish it on a
+public interface. Attach the container to the network containing the MCP and
+OTLP services. Stdio deployments need to bundle their downstream executable
+separately; the distroless image has no shell or Python interpreter.
+
+**Security:** this single-binary gateway has no built-in authentication or TLS.
+Deploy behind a reverse proxy that terminates TLS and authenticates clients,
+including the metrics and administrative endpoints. Only trusted proxies
+should reach the gateway. The proxy must forward an allowed loopback Host
+header matching the configured port. Inbound caller identity is asserted
+metadata; the proxy must strip untrusted identity headers and supply verified
+values where applicable. Do not expose raw logs containing caller details.
+
+## Known limitations
+
+- Internal LLM usage remains invisible at the MCP boundary; accurate costs
+  require downstream annotations (see Cost attribution limitations).
+- Trace context is manually extracted and injected for each tools/call. A
+  parent on initialize is not inherited by later calls; the agent must send
+  traceparent on each tool call. HTTP propagation is not universal outbound
+  HTTP instrumentation and does not observe internal tool network calls.
+- The Phase 1 schema still lacks the tenants table and seeded default row.
+  Cost events carry `tenant_id=default`; creating that table, cost_events
+  and a foreign key is deferred explicitly to Phase 4. Neither schema nor
+  the UI has been changed here.
+- The broker supports the initialize/session MCP lifecycle through 2025-11-25.
+  Newer stateless discovery/subscription lifecycle and byte-for-byte unknown
+  extension forwarding are not implemented.
+- Phase 3 cost sinks are transient/test or tracing-based, not durable. Registry
+  configuration, authentication, authorization and multi-tenancy belong to
+  later phases. Readiness checks the loaded registry, not live downstream
+  availability.
+
 ## Verify
 
 ```sh
