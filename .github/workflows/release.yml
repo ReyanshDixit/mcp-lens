@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - name: Verify tag matches workspace version and runner
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          expected=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "mcp-lens-gateway"))')
+          [[ "$GITHUB_REF_NAME" == "v$expected" ]]
+          [[ "$(rustc -vV | sed -n 's/^host: //p')" == "$TARGET" ]]
+      - name: Build release
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup target add "$TARGET"
+          cargo build --locked --release --package mcp-lens-gateway --target "$TARGET"
+          mkdir -p artifacts
+          cp "target/$TARGET/release/mcp-lens-gateway" "artifacts/mcp-lens-$TARGET"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcp-lens-${{ matrix.target }}
+          path: artifacts/mcp-lens-${{ matrix.target }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mcp-lens-*
+          merge-multiple: true
+          path: artifacts
+      - name: Generate and verify SHA256 checksums
+        working-directory: artifacts
+        run: |
+          sha256sum mcp-lens-x86_64-unknown-linux-gnu mcp-lens-aarch64-unknown-linux-gnu mcp-lens-x86_64-apple-darwin mcp-lens-aarch64-apple-darwin > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" artifacts/*
+          --repo "$GITHUB_REPOSITORY"
+          --verify-tag --generate-notes

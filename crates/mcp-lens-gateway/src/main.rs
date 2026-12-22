@@ -1,3 +1,4 @@
+mod operational;
 use axum::{
     Router,
     extract::{Request, State},
@@ -6,6 +7,7 @@ use axum::{
     response::{Html, Response},
     routing::get,
 };
+use mcp_lens_core::operations::Operations;
 use mcp_lens_core::{
     RequestSpan, SpanStore, compute_cost_microusd,
     cost::CostAttributor,
@@ -25,6 +27,7 @@ use std::{
 struct HttpConfig {
     path: String,
     port: u16,
+    bind_ip: Ipv4Addr,
 }
 
 impl HttpConfig {
@@ -32,8 +35,10 @@ impl HttpConfig {
         if port == 0 {
             return Err("MCP_LENS_PORT must be positive");
         }
-        if path == "/health"
-            || !path.starts_with('/')
+        if matches!(
+            path.as_str(),
+            "/health" | "/healthz" | "/readyz" | "/metrics"
+        ) || !path.starts_with('/')
             || !path[1..].split('/').all(|segment| {
                 !segment.is_empty()
                     && segment != "."
@@ -44,10 +49,14 @@ impl HttpConfig {
             })
         {
             return Err(
-                "MCP_LENS_PATH must be an absolute static route distinct from / and /health",
+                "MCP_LENS_PATH must be an absolute static route distinct from operational endpoints",
             );
         }
-        Ok(Self { path, port })
+        Ok(Self {
+            path,
+            port,
+            bind_ip: Ipv4Addr::LOCALHOST,
+        })
     }
 
     fn from_env() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
@@ -61,11 +70,20 @@ impl HttpConfig {
             Err(std::env::VarError::NotPresent) => 8080,
             Err(error) => return Err(error.into()),
         };
-        Ok(Self::new(path, port)?)
+        let mut config = Self::new(path, port)?;
+        config.bind_ip = match std::env::var("MCP_LENS_BIND_ADDR") {
+            Ok(value) => match value.parse::<Ipv4Addr>()? {
+                address @ (Ipv4Addr::LOCALHOST | Ipv4Addr::UNSPECIFIED) => address,
+                _ => return Err("MCP_LENS_BIND_ADDR must be 127.0.0.1 or 0.0.0.0".into()),
+            },
+            Err(std::env::VarError::NotPresent) => Ipv4Addr::LOCALHOST,
+            Err(error) => return Err(error.into()),
+        };
+        Ok(config)
     }
 
     fn bind_address(&self) -> SocketAddrV4 {
-        SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.port)
+        SocketAddrV4::new(self.bind_ip, self.port)
     }
 
     fn allows_host(&self, host: &str) -> bool {
@@ -122,8 +140,27 @@ fn build_app(state: GatewayState) -> Router {
     build_app_with_cost(state, CostAttributor::transient("downstream"))
 }
 
+#[cfg(test)]
 fn build_app_with_cost(state: GatewayState, cost: CostAttributor) -> Router {
-    let service = mcp_lens_core::protocol::streamable_http(state.broker.clone(), cost);
+    build_operational_app(state, cost, Operations::default())
+}
+
+fn build_operational_app(
+    state: GatewayState,
+    cost: CostAttributor,
+    operations: Operations,
+) -> Router {
+    let readiness = operational::Readiness {
+        operations: operations.clone(),
+        store: state.store.clone(),
+        initialized: true,
+        registry_loaded: operational::registry_loaded(&state.broker.downstream),
+    };
+    let service = mcp_lens_core::protocol::streamable_http_with_operations(
+        state.broker.clone(),
+        cost,
+        operations,
+    );
     let http = state.http.clone();
     let mcp = Router::new()
         .route_service(&http.path, service)
@@ -133,13 +170,19 @@ fn build_app_with_cost(state: GatewayState, cost: CostAttributor) -> Router {
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .with_state(state)
         .merge(mcp)
+        .merge(operational::router(readiness))
         .layer(middleware::from_fn_with_state(http, local_host))
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    tracing_subscriber::fmt::init();
+async fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Send + Sync>> {
     let http = HttpConfig::from_env()?;
+    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
+        operational::healthcheck(&http).await?;
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
+    operational::init_logging()?;
+    let grace = operational::shutdown_grace()?;
     let path = std::env::var_os("MCP_LENS_DATABASE").unwrap_or_else(|| "mcp-lens.sqlite".into());
     let rate_microusd = match std::env::var("MCP_LENS_HTTP_RATE_MICROUSD") {
         Ok(value) => Some(compute_cost_microusd(1, value.parse()?).ok_or("rate exceeds i64")?),
@@ -193,20 +236,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Err(std::env::VarError::NotPresent) => "downstream".into(),
         Err(error) => return Err(error.into()),
     };
+    tracing::warn!(%server_name, "no PricingModel configured; unattributed costs will be recorded as zero");
     let cost = CostAttributor::transient(server_name);
-    let app = build_app_with_cost(state, cost.clone());
+    let operations = Operations::default();
+    let app = build_operational_app(state, cost.clone(), operations.clone());
     let listener = tokio::net::TcpListener::bind(http.bind_address()).await?;
     tracing::info!(address = %listener.local_addr()?, path = %http.path, "gateway listening");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            if let Err(error) = tokio::signal::ctrl_c().await {
-                tracing::error!(%error, "failed to subscribe to shutdown");
-            }
-        })
-        .await?;
+    let forced = operational::serve(listener, app, operations, grace).await?;
     cost.drain().await;
     tokio::task::spawn_blocking(move || provider.shutdown()).await??;
-    Ok(())
+    Ok(if forced {
+        std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
+    })
 }
 
 #[cfg(test)]
@@ -214,3 +257,6 @@ mod tests;
 
 #[cfg(test)]
 mod cost_tests;
+
+#[cfg(test)]
+mod operational_tests;

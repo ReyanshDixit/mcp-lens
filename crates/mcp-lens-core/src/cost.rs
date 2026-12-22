@@ -1,3 +1,4 @@
+use crate::operations::Operations;
 use crate::pricing::{CostAnnotation, CostSource, PricingError, PricingModel, compute_cost};
 use async_trait::async_trait;
 use http::HeaderMap;
@@ -13,6 +14,7 @@ use tokio::{
     sync::{Mutex, watch},
     time::timeout,
 };
+use tracing::Instrument;
 
 const OBSERVABILITY_DEADLINE: Duration = Duration::from_millis(100);
 const ZERO_MODEL: PricingModel = PricingModel::Fixed {
@@ -64,6 +66,8 @@ pub enum CallStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CostEvent {
     pub tool_call_id: String,
+    pub trace_id: Option<String>,
+    pub span_id: Option<String>,
     pub server_name: String,
     pub tool_name: String,
     pub caller: CallerIdentity,
@@ -170,12 +174,25 @@ pub struct CostAttributor {
     pricing: Arc<dyn PricingConfigSource>,
     sink: Arc<dyn CostSink>,
     pending: Arc<watch::Sender<usize>>,
+    operations: Option<Operations>,
 }
 
 pub(crate) struct CostCall {
     tool_call_id: String,
     tool_name: String,
     caller: CallerIdentity,
+    trace_id: Option<String>,
+    span_id: Option<String>,
+}
+
+impl CostCall {
+    pub(crate) fn id(&self) -> &str {
+        &self.tool_call_id
+    }
+    pub(crate) fn correlate(&mut self, trace_id: String, span_id: String) {
+        self.trace_id = Some(trace_id);
+        self.span_id = Some(span_id);
+    }
 }
 
 struct Observation {
@@ -224,7 +241,13 @@ impl CostAttributor {
             pricing,
             sink,
             pending: Arc::new(watch::channel(0).0),
+            operations: None,
         }
+    }
+
+    pub fn with_operations(mut self, operations: Operations) -> Self {
+        self.operations = Some(operations);
+        self
     }
 
     pub fn transient(server_name: impl Into<Arc<str>>) -> Self {
@@ -246,6 +269,8 @@ impl CostAttributor {
             tool_call_id: uuid::Uuid::new_v4().to_string(),
             tool_name: tool_name.into(),
             caller: CallerIdentity::extract(meta.get("identity"), headers),
+            trace_id: None,
+            span_id: None,
         }
     }
 
@@ -298,10 +323,13 @@ impl CostAttributor {
         self.pending.send_modify(|count| *count += 1);
         let flight = InFlight(self.pending.clone());
         let attributor = self.clone();
-        tokio::spawn(async move {
-            let _flight = flight;
-            attributor.record_observation(observation).await;
-        });
+        tokio::spawn(
+            async move {
+                let _flight = flight;
+                attributor.record_observation(observation).await;
+            }
+            .instrument(tracing::Span::current()),
+        );
     }
 
     pub async fn drain(&self) {
@@ -356,6 +384,8 @@ impl CostAttributor {
         };
         let event = CostEvent {
             tool_call_id: call.tool_call_id,
+            trace_id: call.trace_id,
+            span_id: call.span_id,
             server_name: self.server_name.to_string(),
             tool_name: call.tool_name,
             caller: call.caller,
@@ -367,6 +397,9 @@ impl CostAttributor {
             status,
             tenant_id: "default".into(),
         };
+        if let Some(operations) = &self.operations {
+            operations.record(&event);
+        }
         match timeout(OBSERVABILITY_DEADLINE, self.sink.record(event.clone())).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {

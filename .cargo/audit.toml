@@ -1,0 +1,7 @@
+[advisories]
+ignore = []
+informational_warnings = ["notice", "unmaintained", "unsound"]
+
+[output]
+deny = ["warnings"]
+quiet = false
