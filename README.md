@@ -2,13 +2,11 @@
 
 # mcp-lens
 
-**Self-hosted observability and cost attribution gateway for the Model Context Protocol.**
-
-A single Rust binary that sits between MCP agents and downstream MCP servers, records completed tool calls as correlated OpenTelemetry spans (subject to sampling) and integer micro-cent cost events in SQLite, and serves a server-rendered dashboard on the same HTTP listener.
+**Self-hosted observability and cost attribution for the Model Context Protocol.**
 
 [![CI](https://github.com/ReyanshDixit/mcp-lens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ReyanshDixit/mcp-lens/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square)](LICENSE)
-[![Rust](https://img.shields.io/badge/Rust-1.100%2B-000000?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/Rust-1.100.1-000000?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![SQLite](https://img.shields.io/badge/SQLite-3-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 [![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-OTLP-425CC7?style=flat-square&logo=opentelemetry&logoColor=white)](https://opentelemetry.io/)
 [![Docker](https://img.shields.io/badge/Docker-distroless%20nonroot-2496ED?style=flat-square&logo=docker&logoColor=white)](Dockerfile)
@@ -18,79 +16,165 @@ A single Rust binary that sits between MCP agents and downstream MCP servers, re
 
 ---
 
-<h2 align="center">What it does</h2>
+<h2 align="center">What is this?</h2>
 
-- **Brokers session-based MCP traffic.** Inbound Streamable HTTP (`/mcp/{server_name}`) is forwarded to the selected downstream MCP server over stdio or Streamable HTTP. The bare base path is a compatibility alias for a single enabled server. Initialization and capability negotiation are proxied, and downstream JSON-RPC errors are returned unchanged.
-- **Traces tool calls.** One OpenTelemetry span per `tools/call` with `mcp.method.name`, `mcp.session.id`, `mcp.protocol.version`, `mcp.tool.name`, `mcp.tool.call.id`, and `server.name`, exported over OTLP and persisted to SQLite when sampled.
-- **Attributes tool costs.** `Token`, `Fixed`, and `Duration` pricing models in integer micro-cents, with downstream `_meta.cost` annotations taking precedence.
-- **Shows the result.** A five-page server-rendered dashboard over the same listener as the broker.
+The Model Context Protocol (MCP) lets AI applications connect to servers that expose tools, resources and prompts through a common protocol. When an agent invokes a tool across that boundary, traditional application logs rarely provide a complete account of the caller, downstream server, request outcome, duration and cost together.
 
-| Crate | Responsibility |
+mcp-lens is a single-binary Rust gateway that accepts Streamable HTTP MCP sessions, routes each session to a configured stdio or HTTP server, and produces correlated OpenTelemetry spans and integer micro-cent cost events. SQLite retains observations locally, and a server-rendered dashboard, health endpoints and Prometheus metrics share the same listener. You operate the gateway and own its data; no hosted control plane is required.
+
+**Who benefits**
+
+- MCP platform teams operating multiple downstream servers and managing shared infrastructure.
+- AI engineers debugging agent-to-tool interactions and downstream failures.
+- SRE teams tracking call latency, error rates, timeouts and cost attribution.
+- Security teams auditing observed tool usage and caller metadata within an authenticated environment.
+
+**When to use mcp-lens:** choose it when you run session-based MCP in production and need per-call trace and cost correlation. Use general application performance monitoring (APM) for instrumentation inside applications and LLM providers; mcp-lens complements it rather than replacing it. It is not an authentication or authorization proxy, a billing-grade ledger, or a hosted SaaS.
+
+> Release status: v1.0.0 is being prepared. Source builds are available; release-candidate and Docker publication verification and exact large aggregate accounting remain release gates. See Known limitations before using it for critical accounting.
+
+<h2 align="center">Why mcp-lens?</h2>
+
+| Pain point | What mcp-lens provides |
 | --- | --- |
-| `mcp-lens-core` | MCP protocol and transport, request spans, cost arithmetic, storage contract |
-| `mcp-lens-gateway` | Axum routing, configuration, service wiring and process lifecycle |
-| `mcp-lens-storage-sqlite` | SQLite persistence and aggregation |
-| `mcp-lens-ui` | Maud dashboard rendering |
+| You cannot see which caller invoked which tool | A cost event identifies the server, tool, caller subject and optional email/role. The identity is asserted metadata, not verified identity. |
+| You cannot trace a failing tool call across the MCP boundary | A per-call OpenTelemetry span with MCP method, session, protocol, tool, routed server and invocation UUID; W3C context propagation connects sampled spans to upstream traces. |
+| A tool uses an LLM internally and its cost is unknown | Explicit downstream cost/token annotations allow accurate attribution when the tool supplies the data. Fixed and Duration rates offer estimates otherwise. The gateway cannot inspect hidden internal LLM requests. |
+| Multiple MCP servers are hard to route and observe independently | Dedicated server paths, isolated sessions, bounded initialization probes and per-server metrics. Unknown, disabled or unavailable routes are rejected before creating sessions; authentication and resource limits belong at ingress. |
+| Chargeback and capacity planning lack a usage breakdown | Dashboard breakdowns by server, tool and caller; retained cost and trace correlation, configurable pricing and Prometheus counters. Use observations for allocation and investigation, not as an exactly-once invoice ledger. |
 
 <h2 align="center">Architecture</h2>
 
 ```text
-Agent
-  |  Streamable HTTP request
+Agent / MCP client
+  |
+  | Streamable HTTP
   v
-Axum listener and router  ----> /healthz, /readyz, /metrics
+Authenticated TLS reverse proxy (operator-managed in production)
   |
   v
-Select configured server from /mcp/{server_name}
-  |  independent session manager for each enabled server
+Axum listener + Host validation
+  |                         +--> /healthz, /readyz, /metrics
+  |                         +--> /, /calls, /calls/{id}, /servers, /cost
   v
-rmcp StreamableHttpService
-  |-- initialize: negotiate capabilities, create downstream session
-  |-- tools/call: extract caller identity and per-call trace context
-  |                start OpenTelemetry span, inject downstream W3C context
-  |-----> stdio child / Streamable HTTP downstream
+MCP path routing (/mcp/{server_name})
+  |-- unknown / disabled -> 404
+  |-- unavailable        -> 503
+  |-- bare /mcp         -> sole enabled server, or 404
+  v
+rmcp StreamableHttpService (independent session manager per server)
+  |-- initialize: negotiate capabilities; own downstream connection
+  |-- tools/call: extract identity + W3C context
+  |                start span; assign correlated invocation UUID
+  |                   |
+  |----> stdio child OR Streamable HTTP downstream
   |<---- result / JSON-RPC error / timeout
-  |-- finish span ------------> OTLP collector / SQLite spans
-  |        trace_id, span_id, mcp.tool.call.id
+  |
+  |-- finish span -------> OTLP collector (sampled)
+  |                    +-> SQLite spans (sampled)
+  |-- schedule async pricing + CostEvent
+  |                    +-> SQLite cost_events + Prometheus metrics
+  |
   v
-  |-- checked pricing -> CostEvent -> CostSink
-  |        +-- SQLite cost_events
-  v
-Agent receives the original result or error
+Original result / error returned to client
 ```
 
-The tool invocation UUID is both the `CostEvent.tool_call_id` and the span attribute `mcp.tool.call.id`. The cost event carries the exact `trace_id` and `span_id` from the span, so pricing and wire behaviour are unchanged while correlation is preserved. Cost attribution runs asynchronously after the span finishes, so it never delays the response or extends the downstream timeout.
+The invocation UUID is stored as `CostEvent.tool_call_id` and the span attribute `mcp.tool.call.id`. The cost event carries the trace and span IDs from the same invocation. Pricing lookup and cost persistence are asynchronous; best-effort legacy HTTP request-span persistence is separate and has a bounded wait.
+
+| Crate | Responsibility |
+| --- | --- |
+| `mcp-lens-core` | MCP protocol and transports, trace propagation, pricing arithmetic, cost events, operational state and storage traits |
+| `mcp-lens-gateway` | Axum listener, config validation, per-server routing, probes, service wiring and process lifecycle |
+| `mcp-lens-storage-sqlite` | Embedded migrations, transactions, pricing cache, retention and aggregation |
+| `mcp-lens-ui` | Server-rendered Maud dashboard, filtering, formatting and trace hierarchy |
 
 <h2 align="center">Quick start</h2>
 
-### Run from source
+### 1. Clone and configure
 
-Requirements: Rust 1.100.1 (pinned in `rust-toolchain.toml`) and Python 3 for the example stdio fixture. From a source checkout:
+Install Rust using rustup; the repository pins Rust 1.100.1 with rustfmt and Clippy. Python 3 is required only for the included local stdio fixture.
 
 ```sh
 git clone https://github.com/ReyanshDixit/mcp-lens.git
 cd mcp-lens
+cp mcp-lens.example.toml mcp-lens.toml
 ```
 
+For a first local evaluation, the copied example runs a Python fixture from the source checkout; it enables `local-tools` and registers a disabled HTTP server. An OTLP collector is not required to serve the local dashboard. Do not deploy the fixture to production.
+
+### 2. Point at a real downstream server
+
+Open `mcp-lens.toml` in your editor. Replace the fixture command/arguments with a trusted real stdio MCP executable, or replace the file with this minimal HTTP configuration if your real MCP endpoint is reachable at `http://127.0.0.1:9000/mcp`. Adjust the URL and example pricing to your deployment before starting.
+
+```toml
+[listener]
+host = "127.0.0.1"
+port = 8080
+
+[storage]
+db_path = "./mcp-lens.db"
+
+[[servers]]
+name = "local-tools"
+transport = "http"
+url = "http://127.0.0.1:9000/mcp"
+enabled = true
+
+[[pricing]]
+server = "local-tools"
+model = "fixed"
+cost_micro_cents = 100000
+```
+
+If you have no real MCP server yet, leave the copied fixture configuration unchanged for the following smoke test. The fixed model is $0.001 per call, not a universal price recommendation.
+
+### 3. Start the gateway
+
+From the checkout root (relative command and database paths are relative to the process working directory):
+
 ```sh
-cp mcp-lens.example.toml mcp-lens.toml
 cargo run --locked -p mcp-lens-gateway -- --config mcp-lens.toml
 ```
 
-| Endpoint | URL |
-| --- | --- |
-| Dashboard | `http://127.0.0.1:8080/` |
-| MCP compatibility endpoint | `http://127.0.0.1:8080/mcp` (one enabled server only) |
-| Named MCP endpoint | `http://127.0.0.1:8080/mcp/local-tools` |
-| Liveness | `http://127.0.0.1:8080/healthz` |
-| Readiness | `http://127.0.0.1:8080/readyz` |
-| Metrics | `http://127.0.0.1:8080/metrics` |
+For a long-running source-built deployment, build the release executable and run it under your process supervisor with the same configuration:
 
-The gateway binds to loopback by default. The example enables the local stdio fixture, registers a disabled HTTP server, and does not require a live OTLP collector to serve the dashboard. Do not expose it through a reverse proxy without authentication and appropriate origin controls.
+```sh
+cargo build --release --locked -p mcp-lens-gateway
+./target/release/mcp-lens-gateway --config mcp-lens.toml
+```
 
-### Try a tool call
+Run only one of these processes on port 8080. Registry and pricing rows are upserted at startup; use a writable local database and restart after config changes.
 
-With the example gateway running, use an MCP client pointed at `http://127.0.0.1:8080/mcp/local-tools`. For a minimal shell smoke test, the following commands initialize a session and send a fixture tool call. The fixture is for evaluation only; replace it with an actual MCP server for deployment.
+### 4. Verify health and open the dashboard
+
+In a second terminal:
+
+```sh
+curl -fsS -o /dev/null -w 'health: %{http_code}\n' http://127.0.0.1:8080/healthz
+curl -fsS http://127.0.0.1:8080/readyz
+curl -fsS -o /dev/null -w 'dashboard: %{http_code}\n' http://127.0.0.1:8080/
+```
+
+Expected health/dashboard status: `200`. Open [http://127.0.0.1:8080/](http://127.0.0.1:8080/) in your browser. A new database shows an empty state. With the stock example configuration, readiness returns JSON equivalent to:
+
+```json
+{
+  "failed_checks": [],
+  "servers": [
+    {"enabled": true, "name": "local-tools", "status": "up"},
+    {"enabled": false, "name": "remote-tools", "status": "disabled"}
+  ],
+  "status": "ready"
+}
+```
+
+An enabled server may report `down` while the gateway itself is ready; inspect the individual server status, not only the HTTP code.
+
+### 5. Connect an MCP client
+
+Configure the client to use Streamable HTTP and the selected server's URL, for example `http://127.0.0.1:8080/mcp/local-tools`. For other configured names, substitute the slug in `http://127.0.0.1:8080/mcp/{server_name}`. A single enabled server also accepts the bare `/mcp` path. The client must initialize the session, retain its session ID and use the negotiated protocol version. For a real downstream, call `tools/list` to discover that server's tools.
+
+The following shell example targets the stock stdio fixture and demonstrates one complete session and a tool call (the fixture echoes the tool name). Run it with the fixture gateway already running; it is not a generic discovery script for a real server:
 
 ```sh
 url=http://127.0.0.1:8080/mcp/local-tools
@@ -111,11 +195,34 @@ curl -fsS "$url" \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{}}}'
 ```
 
-The fixture returns text `echo`; the default fixed pricing model records $0.0010 for the completed call. Reload `/calls` after the asynchronous observation is persisted. Keep the same session ID and negotiated protocol version on subsequent requests to the same server path.
+The JSON-RPC response, potentially framed as server-sent events, contains:
 
-### Install a release binary
+```json
+{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"echo"}]}}
+```
 
-Once the verified release assets are published on [GitHub Releases](https://github.com/ReyanshDixit/mcp-lens/releases), download the binary for your platform and the accompanying `SHA256SUMS` from the same release. The asset names are:
+Reload [http://127.0.0.1:8080/calls](http://127.0.0.1:8080/calls) after asynchronous persistence. The fixture's default fixed model records 100,000 micro-cents, displayed as $0.0010, for this successful call.
+
+### Docker alternative
+
+Use Docker with an HTTP downstream reachable from the container (the address must be resolvable inside the container, not just on the host). From the checkout root, substitute your real container-reachable MCP server URL when prompted. Stop the source-built process on port 8080 before running the container.
+
+```sh
+docker build -t mcp-lens .
+printf 'Container-reachable downstream MCP URL: '
+read -r DOWNSTREAM_URL
+docker run --rm --name mcp-lens -p 127.0.0.1:8080:8080 \
+  -e "MCP_LENS_DOWNSTREAM_HTTP=$DOWNSTREAM_URL" \
+  -e MCP_LENS_SERVER_NAME=local-tools \
+  -v mcp-lens-data:/data \
+  mcp-lens
+```
+
+The Dockerfile builds a locked release binary in a Rust builder image and runs it in non-root distroless Debian 12. The gateway listens on all container interfaces, but the host port mapping above binds to loopback. On a fresh database without configured prices, unannotated calls record zero cost with a warning. See Operations for mounting a full TOML configuration, networking, persistence and health checks. No registry image has been published by the current release workflow.
+
+### Release binary installation
+
+Once verified release artifacts are published on [GitHub Releases](https://github.com/ReyanshDixit/mcp-lens/releases), select the matching file and obtain its SHA256SUMS from the same release:
 
 | Platform | Asset |
 | --- | --- |
@@ -124,212 +231,405 @@ Once the verified release assets are published on [GitHub Releases](https://gith
 | macOS Intel | `mcp-lens-x86_64-apple-darwin` |
 | macOS Apple Silicon | `mcp-lens-aarch64-apple-darwin` |
 
-Verify the chosen asset against its exact entry in SHA256SUMS before executing it, then make it executable (`chmod +x`). If all four files are downloaded, run `sha256sum --check SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS. Keep the original filenames until verification succeeds. Rename the selected binary to `mcp-lens-gateway` if desired.
-
-Create a configuration file referencing your real downstream MCP server rather than the source-tree Python fixture. Run `./mcp-lens-gateway --config mcp-lens.toml`. A Rust toolchain is not needed to run a compatible prebuilt binary. Until the release pipeline has been verified and the assets published, use the source build above.
-
+Verify the binary against its exact checksum entry before execution. With all four files present, use `sha256sum --check SHA256SUMS` (Linux) or `shasum -a 256 -c SHA256SUMS` (macOS). Make the verified asset executable and optionally rename it to `mcp-lens-gateway`. Run with `--config mcp-lens.toml` and a real downstream configuration. A compatible prebuilt binary does not require Rust at runtime. Until assets are published and verified, use the source build.
 
 <h2 align="center">Configuration</h2>
 
-Copy [`mcp-lens.example.toml`](mcp-lens.example.toml) to `mcp-lens.toml` and adjust the server command or URL and pricing. Paths are relative to the process working directory, not the configuration file.
+### File selection and value precedence
 
-**File selection:** `--config <path>` > `MCP_LENS_CONFIG` > `./mcp-lens.toml` if present. A missing explicitly selected file is an error; if the implicit file is absent, defaults and environment variables are used.
+Configuration is strict TOML. The first available file is selected in this order: explicit `--config <path>`, `MCP_LENS_CONFIG`, then `./mcp-lens.toml` if it exists. An explicitly specified missing/unreadable file is an error; when no implicit file exists, compiled defaults and environment overrides are used. A valid configuration still needs at least one enabled server. Unknown sections and keys, invalid types or ranges, and invalid transport/pricing combinations fail startup. TOML must parse even when an environment variable would override the value.
 
-**Value precedence:** environment > TOML > compiled default, so deployment variables can override checked-in configuration without editing it. Unknown sections and keys, wrong types, unsafe paths, invalid ranges, and invalid server/model combinations stop startup. TOML syntax must be valid even when a field is overridden.
+**Value precedence:** environment variable > TOML > compiled default. Primary environment names win over their listed legacy aliases. Environment variables must be UTF-8; the legacy stdio arguments value is a JSON array of strings. The gateway validates the effective configuration before listening. Internal `file` and `legacy_server` fields are not user-configurable TOML keys.
 
-| TOML key | Environment override | Default |
-| --- | --- | --- |
-| `listener.host` | `MCP_LENS_HOST`, `MCP_LENS_BIND_ADDR` | `127.0.0.1` (`0.0.0.0` behind authenticated ingress) |
-| `listener.port` | `MCP_LENS_PORT` | `8080` (1-65535) |
-| `listener.mcp_path` | `MCP_LENS_PATH` | `/mcp`; must not collide with dashboard or operational routes |
-| `listener.allowed_hosts` | `MCP_LENS_ALLOWED_HOSTS` (comma-separated) | `[]`; additional explicitly allowed Host names or host:port authorities |
-| `storage.db_path` | `MCP_LENS_DB_PATH`, `MCP_LENS_DATABASE` | `./mcp-lens.db` (`:memory:` for tests only) |
-| `storage.max_connections` | `MCP_LENS_SQLITE_MAX_CONNECTIONS` | `8` |
-| `storage.retention_days` | `MCP_LENS_RETENTION_DAYS` | `30`; `0` disables retention |
-| `storage.retention_check_interval_secs` | `MCP_LENS_RETENTION_CHECK_INTERVAL_SECS` | `3600` |
-| `observability.otlp_endpoint` | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_ENDPOINT` | SDK default `http://127.0.0.1:4318/v1/traces` |
-| `observability.service_name` | `MCP_LENS_SERVICE_NAME`, `OTEL_SERVICE_NAME` | `mcp-lens` |
-| `observability.sampling_ratio` | `MCP_LENS_SAMPLING_RATIO` | `1.0` (0-1) |
-| `observability.log_format` | `MCP_LENS_LOG_FORMAT` | `pretty` or `json` (legacy `text` alias) |
-| `observability.http_rate_microusd` | `MCP_LENS_HTTP_RATE_MICROUSD` | unset; legacy HTTP request cost |
-| `shutdown.grace_ms` | `MCP_LENS_SHUTDOWN_GRACE_MS` | `30000`; must be positive |
-| `timeout.downstream_ms` | `MCP_LENS_TIMEOUT_MS` | `30000`; positive |
+### Complete configuration reference
 
-The standard OTLP exporter environment, including `OTEL_EXPORTER_OTLP_HEADERS`, remains supported. When both are set, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` wins over the generic `OTEL_EXPORTER_OTLP_ENDPOINT`; the generic base must not contain a query or fragment and receives the `/v1/traces` suffix. The primary MCP_LENS_HOST, MCP_LENS_DB_PATH and MCP_LENS_SERVICE_NAME variables take precedence over their legacy or OTEL aliases. Effective configuration is logged at `INFO` with URL origins only, child command presence and argument count (not values), and no exporter headers. Malformed TOML diagnostics report an input location rather than echoing source containing credentials. Runtime downstream error text and dashboard server configuration can still contain sensitive data; protect access.
+Use the exact key names below. Rates and limits are integers unless otherwise specified. An omitted optional key means no value, not an empty string.
 
-**Servers.** Each `[[servers]]` entry has a unique `name` slug (1-64 ASCII letters, digits, hyphens or underscores; cannot start with a hyphen), `transport` (`stdio` or `http`), and optional `enabled` (default `true`). Stdio requires `command` and accepts an optional `args` array. HTTP requires an absolute HTTP(S) `url`. Enable one or more TOML servers; startup requires at least one. Historical database registry rows are displayed but do not select active downstreams.
+| TOML key | Environment override (first wins) | Compiled default | Validation / meaning |
+| --- | --- | --- | --- |
+| `listener.host` | `MCP_LENS_HOST`, `MCP_LENS_BIND_ADDR` (legacy) | `"127.0.0.1"` | Only IPv4 `127.0.0.1` or `0.0.0.0`; use loopback behind ingress on the same host. |
+| `listener.port` | `MCP_LENS_PORT` | `8080` | Unsigned 16-bit port, 1-65535. |
+| `listener.mcp_path` | `MCP_LENS_PATH` | `"/mcp"` | Absolute static path; nonempty segments of ASCII letters, digits, hyphen, underscore or dot, excluding `.` and `..`; must not collide with `/`, `/health`, `/healthz`, `/readyz`, `/metrics`, `/calls`, `/calls/*`, `/servers`, `/cost`. |
+| `listener.allowed_hosts` | `MCP_LENS_ALLOWED_HOSTS` (comma-separated) | `[]` | Additional nonempty hostname/authority entries, with optional numeric port; no user info or wildcards. Empty environment value sets an empty list. |
+| `storage.db_path` | `MCP_LENS_DB_PATH`, `MCP_LENS_DATABASE` (legacy) | `"./mcp-lens.db"` | Writable database file with an existing writable parent; `":memory:"` is for ephemeral testing. |
+| `storage.max_connections` | `MCP_LENS_SQLITE_MAX_CONNECTIONS` | `8` | Positive unsigned 32-bit pool size. Not an HTTP connection or concurrency limit. |
+| `storage.retention_days` | `MCP_LENS_RETENTION_DAYS` | `30` | Unsigned 32-bit days; `0` disables deletion. |
+| `storage.retention_check_interval_secs` | `MCP_LENS_RETENTION_CHECK_INTERVAL_SECS` | `3600` | Positive unsigned 64-bit seconds within timer range. |
+| `observability.otlp_endpoint` | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_ENDPOINT` | Unset (HTTP/protobuf SDK default: `http://127.0.0.1:4318/v1/traces`) | Absolute HTTP(S) URL. The trace-specific override is exact; the generic base cannot contain query/fragment and receives `/v1/traces`. |
+| `observability.service_name` | `MCP_LENS_SERVICE_NAME`, `OTEL_SERVICE_NAME` | `"mcp-lens"` | Nonempty name used in OTel resource. |
+| `observability.sampling_ratio` | `MCP_LENS_SAMPLING_RATIO` | `1.0` | Finite ratio from 0.0 to 1.0. A lower ratio can omit spans while retaining cost events. |
+| `observability.log_format` | `MCP_LENS_LOG_FORMAT` | `"pretty"` | `"json"` or `"pretty"`; environment-only alias `text` maps to pretty. |
+| `observability.http_rate_microusd` | `MCP_LENS_HTTP_RATE_MICROUSD` | Unset | Nonnegative signed 64-bit micro-USD per legacy HTTP request; separate from tool micro-cents. |
+| `shutdown.grace_ms` | `MCP_LENS_SHUTDOWN_GRACE_MS` | `30000` | Positive unsigned 64-bit milliseconds within timer range; shared request drain budget. |
+| `timeout.downstream_ms` | `MCP_LENS_TIMEOUT_MS` | `30000` | Positive unsigned 64-bit milliseconds within timer range; downstream request deadline. |
 
-**Environment-only deployments.** Set exactly one of `MCP_LENS_DOWNSTREAM_HTTP` or `MCP_LENS_DOWNSTREAM_COMMAND`; the latter accepts `MCP_LENS_DOWNSTREAM_ARGS` as a JSON array. `MCP_LENS_SERVER_NAME` defaults to `downstream` and follows the same slug constraint. These legacy variables select one active downstream instead of the TOML selection. Combining a legacy transport override with more than one TOML server entry is an error, even if other entries are disabled; multi-server deployments use TOML. When a legacy override selects a different name from the one TOML entry, that entry is registered as disabled and only the legacy server is routable. A name-only override (without either transport override) is also materialized and slug-validated when exactly one TOML server is enabled; it renames that routed server. With multiple or zero enabled TOML servers, a nonempty name-only override has no routing effect and is not slug-validated. An empty or whitespace-only override is rejected, and zero enabled servers still fails startup.
+Standard OTLP exporter environment settings, including `OTEL_EXPORTER_OTLP_HEADERS` and the SDK's timeout settings, are honored by the exporter. `http_rate_microusd` is a legacy observation and does not set tool pricing. Startup logs expose URL origins only, child command presence and argument counts rather than argument values. Invalid TOML diagnostics identify the input location without dumping its contents.
 
-### Multi-server routing
-The MCP listener base path is `listener.mcp_path` (default `/mcp`). For servers named `fs` and `db`, clients connect to `/mcp/fs` or `/mcp/db`. Server names are validated path-safe slugs; URL encoding is not a workaround for invalid names. One independent rmcp service and session manager per server isolates sessions and request IDs; a client token issued on one server is not valid on another. With exactly one enabled server, `/mcp` and its named endpoint share that service and session manager. When multiple servers are enabled, the bare base path returns 404 JSON (`multiple_servers`); if none are configured the router returns 404 (`not_configured`), although gateway startup rejects this configuration. Unknown names return 404 with `server_name` and the configured names; disabled servers return 404. Known unavailable servers return 503. These route rejections create no MCP sessions, request spans or cost events.
+**Downstream array** (`[[servers]]`, defaults to an empty list):
 
-Path routing retains standard client URLs and protocol semantics without adding custom routing headers or rewriting tool names. `tools/list` returns only the selected server's tools. `tools/call` uses that server's pricing and metrics labels, and spans carry `server.name`. There is no aggregated tool discovery or tool-name namespace.
+| Key | Environment override | Default | Validation / meaning |
+| --- | --- | --- | --- |
+| `name` | `MCP_LENS_SERVER_NAME` in legacy mode | Required in TOML; legacy `"downstream"` | Unique 1-64 ASCII alphanumeric/hyphen/underscore slug; no leading hyphen. |
+| `transport` | Selected by exactly one legacy transport override | Required | `"stdio"` or `"http"`. |
+| `command` | `MCP_LENS_DOWNSTREAM_COMMAND` (legacy) | Unset | Required nonempty executable for stdio; forbidden for HTTP. |
+| `args` | `MCP_LENS_DOWNSTREAM_ARGS` (legacy JSON array) | Omitted = `[]` for stdio | String array, stdio only; forbidden for HTTP. |
+| `url` | `MCP_LENS_DOWNSTREAM_HTTP` (legacy) | Unset | Required absolute HTTP(S) URL with host and no whitespace for HTTP; forbidden for stdio. |
+| `enabled` | None (legacy selected server is enabled) | `true` | Boolean; at least one effective enabled server required. |
 
-Enabled downstreams are checked concurrently on startup by a bounded MCP initialize handshake (at most the configured downstream timeout or two seconds). Whether the handshake succeeds, fails, or times out, the gateway explicitly attempts to close the owned probe transport with a separate cleanup bound of 100 ms. Requests to a server last known down use the same bound plus cleanup. Failed probes log WARN and only mark the affected server unavailable. Real client connections remain lazy and isolated per session, with their own capability negotiation. If a recheck of a server last known down still fails, the gateway returns 503. Readiness is the last probe state, not a continuous connectivity monitor. Failure of an already-established session retains its normal MCP JSON-RPC error and cost attribution rather than rewriting the response.
+**Pricing array** (`[[pricing]]`, defaults to an empty list; no environment override for individual pricing rows):
 
-**Pricing.** Each `[[pricing]]` entry identifies a `server` and optionally a `tool` (omitted means the server-wide default). A `fixed` model uses `cost_micro_cents`, a `duration` model uses `rate_per_second_micro_cents`, and a `token` model requires both `prompt_rate_per_million_micro_cents` and `completion_rate_per_million_micro_cents`. All are nonnegative integers. TOML upserts run before loading the pricing cache; restart to apply changes.
+| Key | Environment override | Default | Validation / meaning |
+| --- | --- | --- | --- |
+| `server` | None | Required | Nonempty name referencing a configured or already stored server. |
+| `tool` | None | Unset | Optional exact nonempty tool name; omitted is server-wide default. A server/tool pair is unique. |
+| `model` | None | Required | `"fixed"`, `"duration"` or `"token"`; fields from other models are rejected. |
+| `cost_micro_cents` | None | Unset | Required nonnegative i64 for fixed only. |
+| `rate_per_second_micro_cents` | None | Unset | Required nonnegative i64 for duration only. |
+| `prompt_rate_per_million_micro_cents` | None | Unset | Required nonnegative i64 for token only. |
+| `completion_rate_per_million_micro_cents` | None | Unset | Required nonnegative i64 for token only. |
 
-When no pricing model is configured for an enabled downstream, startup logs a warning that unattributed costs will be recorded as zero. The legacy `seed-pricing` command remains available but is deprecated; use TOML for startup pricing configuration.
+### Environment-only deployment
 
-TOML configuration is **additive, not subtractive**: registry and pricing rows absent from the file remain in SQLite. Removing an entry from TOML does not remove its pricing; manage that explicitly in SQLite while the gateway is stopped.
+Without a TOML file, set exactly one of `MCP_LENS_DOWNSTREAM_HTTP` or `MCP_LENS_DOWNSTREAM_COMMAND`. Stdio accepts `MCP_LENS_DOWNSTREAM_ARGS` as a JSON string array; HTTP mode does not use that value. Optionally set `MCP_LENS_SERVER_NAME`, which defaults to `downstream`. Other scalar environment variables in the reference remain available. A legacy transport override combined with more than one TOML server entry (even disabled entries) is rejected. If a single TOML server's name differs from the legacy server name, it is registered as disabled and the legacy server becomes the active route.
 
-<h2 align="center">Upgrading to v1.0.0</h2>
+A name-only override without a transport override renames the one enabled TOML server if exactly one is enabled and is then slug-validated. With zero or multiple enabled servers, a nonempty name-only override has no routing effect and is not slug-validated. Whitespace-only names are rejected. Zero enabled servers still prevents startup. For multi-server routing, use TOML without legacy transport overrides.
 
-The release tightens downstream name validation for safe path-based routing. The corresponding CHANGELOG migration entry is:
+### Multi-server routing and slug rules
 
-> Breaking configuration validation: downstream server names must be 1-64 ASCII letters, digits, hyphens or underscores, without a leading hyphen. Rename invalid `[[servers]].name` values (or `MCP_LENS_SERVER_NAME`), update corresponding `[[pricing]].server` entries and client endpoint paths. Historical database rows are preserved; no automatic data rename is performed.
+Set one or more `[[servers]]` entries to enabled. Each name must contain 1-64 ASCII letters, digits, hyphens or underscores, and must not begin with a hyphen. Unique slugs are safe path segments; URL encoding does not bypass validation.
 
-Before starting the upgraded gateway:
+| Request | Behavior |
+| --- | --- |
+| `/mcp/local-tools` | Routes only to the selected enabled server. Session IDs and capability negotiation are isolated by server. |
+| `/mcp` (one enabled server) | Alias sharing the named server's session manager. |
+| `/mcp` (multiple enabled servers) | HTTP 404 JSON, error `multiple_servers`; use a named endpoint. |
+| `/mcp` (no enabled server) | Router returns 404 `not_configured`; normal gateway startup rejects this config. |
+| `/mcp/unknown` | HTTP 404 `unknown_server`, includes configured server names. |
+| Disabled configured server | HTTP 404 `disabled_server`. |
+| Unavailable server after a failed recheck | HTTP 503 `downstream_unavailable`. |
 
-1. Rename each invalid `[[servers]].name` (including names containing `/`, spaces, `.`, or any other disallowed character) to a unique slug of 1-64 ASCII letters, digits, hyphens or underscores, without a leading hyphen.
-2. Update every `[[pricing]].server` reference to the old name.
-3. Update `MCP_LENS_SERVER_NAME` if set.
-4. Update client endpoint paths from `/mcp/{old_name}` to `/mcp/{new_name}` (or use the configured MCP base path).
+Substitute your configured base path if it differs from `/mcp`. Rejected routes create no session, cost event or tool span. Session tokens cannot be reused across different server paths; a sole-server alias shares the same session. `tools/list` lists the selected server only; the gateway does not namespace or aggregate tools. A fresh client session establishes a separate downstream connection with its own initialization negotiation.
 
-Historical SQLite rows with non-slug names remain readable and displayed on the `/servers` dashboard page. No automatic data rename is performed. Startup fails fast if an invalid slug remains in the active configuration, with an error such as `servers.name = "bad/name": expected a slug of 1 to 64 ASCII alphanumeric, hyphen or underscore characters, not beginning with a hyphen`. Registry and pricing configuration is additive; historical rows are not automatically deleted.
+Configuration writes are **additive**, not subtractive. Server and pricing entries absent from your TOML remain in SQLite; historical server rows displayed in the dashboard are not automatically activated. Restart to load updated prices; removing a pricing entry from TOML does not delete the stored rate. Manage obsolete persisted configuration explicitly with the gateway stopped and a backup.
 
-<h2 align="center">Cost attribution</h2>
+The legacy `seed-pricing` subcommand remains available but is deprecated; prefer `[[pricing]]` in TOML. It writes a model to the selected database (use `--tool '*'` for the server-wide default). For example, with the gateway stopped:
 
-Every completed `tools/call` produces a `CostEvent` - including successful calls, JSON-RPC errors, and gateway timeouts - carrying the invocation UUID, server, tool, caller identity, pricing model and source, non-negative cost, completion timestamp (UTC epoch milliseconds), latency, status, and `tenant_id` (always `default`; not an isolation mechanism).
+```sh
+cargo run --locked -p mcp-lens-gateway -- --config mcp-lens.toml seed-pricing \
+  --server local-tools --tool '*' --model '{"Fixed":{"cost_micro_cents":100000}}'
+```
 
-### Units and pricing models
+Prices specified in TOML are upserted at startup and can overwrite a matching stored price. Restart after modifying stored pricing because the gateway loads a cache; there is no live admin configuration endpoint.
 
-All costs are signed 64-bit integers in micro-cents, non-negative: `1 USD = 100 cents = 100,000,000 (10^8) micro-cents`. Currency support is USD only.
 
-| Model | Example configuration | Calculation |
-| --- | --- | --- |
-| Token | `$3/M` prompt and `$15/M` completion: `300,000,000` and `1,500,000,000` micro-cents per million tokens | 1,000 prompt + 500 completion tokens = `300,000 + 750,000 = 1,050,000` micro-cents (`$0.0105`) |
-| Fixed | `$0.001` per call: `100,000` micro-cents | Each call costs `100,000` micro-cents regardless of elapsed time |
-| Duration | `$0.05` per second: `5,000,000` micro-cents per second | A 1,500 ms span costs `7,500,000` micro-cents (`$0.075`) |
+<h2 align="center">Usage guide</h2>
 
-Rates are per million tokens so fractional per-token prices remain representable. Token buckets round separately (round-half-up) and are added with checked arithmetic. Duration uses the elapsed span time truncated to whole milliseconds and rounds `duration_ms * rate / 1000` half-up. Arithmetic uses checked `i128` intermediates and rejects results that cannot fit in `i64`.
+### Add a downstream and a tool-specific price
 
-### Downstream annotations
+After stopping the running gateway, append the following entries to the configuration (use the real URL of an additional HTTP server; the example assumes it listens on port 9001). Choose meaningful prices; do not duplicate an existing server or pricing key.
 
-A downstream server may attach cost metadata to a tool result:
+```toml
+[[servers]]
+name = "search"
+transport = "http"
+url = "http://127.0.0.1:9001/mcp"
+enabled = true
+
+[[pricing]]
+server = "search"
+tool = "query"
+model = "fixed"
+cost_micro_cents = 250000
+```
+
+Restart using the Quick start command. Configure clients to use `/mcp/search`; the exact `query` tool then costs $0.0025 per call when no explicit total annotation overrides it. Existing `/mcp/local-tools` remains independent. Verify `/servers` and `/readyz` before sending traffic. With two enabled servers, bare `/mcp` no longer selects a default.
+
+### Explore calls and traces
+
+All dashboard pages are server-rendered HTML with no JavaScript or external runtime assets, use UTC timestamps, and show data for the default tenant. They are not public JSON APIs.
+
+| Page | Use |
+| --- | --- |
+| [Summary](http://127.0.0.1:8080/) (`/`) | Last 24 hours by default: total calls, USD cost, p95 latency, failures, timeouts, top five server/tool pairs; legacy HTTP summary separately. |
+| [Calls](http://127.0.0.1:8080/calls) (`/calls`) | Retained tool observations sorted newest first, filterable and paginated. |
+| `/calls/{tool_call_id}` | Select a call to see its identity, pricing, latency, trace ID and related local spans, including external parent references. Unknown IDs return 404. |
+| [Servers](http://127.0.0.1:8080/servers) (`/servers`) | Stored server configuration and default pricing references; enabled indicates configuration, not live connectivity. |
+| [Cost](http://127.0.0.1:8080/cost) (`/cost`) | Time-range cost breakdowns by server, tool and caller. |
+
+The calls list accepts `server`, `tool`, `status` (`ok`, `error`, `timeout`), `trace`, inclusive `from` and `to` (Unix epoch milliseconds), `page` (1-indexed), `per_page` (default 50, maximum 200). Missing time bounds on the calls page do not impose the summary page's 24-hour default. The summary and cost pages accept inclusive `from` and `to`; cost also accepts `server` to select the tool breakdown. Invalid ranges/pages return HTTP 400.
+
+Filter the fixture call, or errors from a real downstream:
+
+```sh
+curl -fsS --get http://127.0.0.1:8080/calls \
+  --data-urlencode 'server=local-tools' --data-urlencode 'tool=echo' \
+  --data-urlencode 'status=ok' --data-urlencode 'per_page=20'
+```
+
+This returns HTML, including the matching call if it has been persisted. In the browser, follow the call's detail link and then its trace filter link to see related calls. External parent IDs are shown as references; the gateway cannot reconstruct external spans it never received.
+
+### Check readiness and metrics
+
+```sh
+curl -fsS http://127.0.0.1:8080/readyz
+curl -fsS http://127.0.0.1:8080/metrics
+```
+
+After exactly one successful `echo` call on a fresh gateway with the stock fixture and asynchronous attribution completed, metrics include:
+
+```text
+mcp_lens_tool_calls_total{server="local-tools",tool="echo",status="ok"} 1
+mcp_lens_cost_micro_cents_total{server="local-tools",tool="echo"} 100000
+mcp_lens_request_duration_seconds_count{server="local-tools",tool="echo"} 1
+mcp_lens_inflight_requests 0
+```
+
+Totals grow with repeat calls and reset after process restart; use SQLite/dashboard for retained observations.
+
+### Supply cost and caller context
+
+A downstream MCP server can include a `_meta.cost` object on its tool result. The gateway observes it without modifying the tool's result. For example:
 
 ```json
 {
-  "_meta": {
-    "cost": {
-      "total_micro_cents": 1050000,
-      "prompt_tokens": 1000,
-      "completion_tokens": 500,
-      "currency": "USD"
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "content": [{"type": "text", "text": "completed"}],
+    "_meta": {
+      "cost": {
+        "total_micro_cents": 1050000,
+        "prompt_tokens": 1000,
+        "completion_tokens": 500,
+        "currency": "USD"
+      }
     }
   }
 }
 ```
 
-All fields are optional; amounts and token counts must be `i64` integers. Currency, if supplied, must be USD (case-insensitive). Malformed annotations and unsupported currencies log a warning and are treated as absent. A valid non-negative explicit total always wins over the configured model (`cost_source=Annotation`, `pricing_model=None`). Token pricing requires both token counts. JSON-RPC errors and timeouts have no annotation and use configured pricing.
+The reported total takes precedence over configured rates. A caller can add per-call context to `params._meta` in a `tools/call` request:
 
-Negative totals or rates, missing or negative token counts, clock or arithmetic errors, or overflow produce a warning and a zero-cost event identifying the configured model. Cost computation and sink errors never change the tool response. Pricing lookup and sink writes run asynchronously with bounded waits, so a slow observability operation cannot extend the downstream deadline. The gateway drains pending attribution work at graceful shutdown; delivery is not guaranteed by a failing sink and is not retried automatically.
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "method": "tools/call",
+  "params": {
+    "name": "echo",
+    "arguments": {},
+    "_meta": {
+      "identity": {"subject": "service-a", "role": "reader"},
+      "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    }
+  }
+}
+```
 
-### Caller identity
+The gateway extracts trace context per call, creates a child span and injects updated context into downstream request metadata and W3C headers for HTTP. Valid `tracestate` and header-valid `baggage` can also be propagated. Malformed traceparent creates a root span and warning, rather than failing the tool call.
 
-The inbound request can supply `_meta.identity` with optional `subject`, `email`, and `role`. If absent on an HTTP request, the gateway reads `X-Caller-Subject`, `X-Caller-Email`, and `X-Caller-Role`. An identity object takes precedence over headers; an absent or empty subject becomes `anonymous`. A stdio downstream has no HTTP headers, but the inbound HTTP request still carries them. Caller identity is self-asserted attribution metadata, not authentication.
+<h2 align="center">Cost attribution</h2>
 
-### Limitations
+Every admitted, completed `tools/call` handled by the broker (successful result, tool-level error, JSON-RPC error or gateway timeout) schedules a CostEvent. It carries the invocation UUID, server, tool, caller, chosen pricing model/source, cost, completion timestamp in UTC epoch milliseconds, latency, status, trace and span IDs, and tenant (`default`). Forced shutdown cancellation is recorded as an error. Persistence is best-effort and asynchronous.
 
-The gateway observes MCP requests and responses at the protocol boundary. It cannot see calls an MCP tool makes internally to an LLM (embedding search, extraction, completion, summarization), does not intercept those HTTP requests, and cannot count tokens consumed inside the tool. For an LLM-backed tool, accurate cost attribution requires the downstream server to annotate its own `_meta.cost`, or a Fixed/Duration model used as an approximation. A Token model without both token annotations produces a `MissingTokens` warning and a zero-cost event. This is a structural limitation of observing at the MCP layer.
+### Units and worked pricing models
 
-<h2 align="center">Dashboard</h2>
+All persisted per-event costs are nonnegative signed 64-bit integers. **1 USD = 100 cents = 100,000,000 (10^8) micro-cents.** One cent is 1,000,000 micro-cents. USD is the only supported currency. Integer arithmetic uses checked intermediates and round-half-up; pricing does not use floating-point money.
 
-The UI uses Maud server-rendered HTML and one embedded CSS stylesheet - no JavaScript and no external resources. All views use the default tenant and UTC timestamps. The UI has no built-in authentication: protect it behind the same authenticated TLS reverse proxy as the MCP endpoint. Call detail and server pages may display caller contact details, downstream arguments, or URLs containing secrets.
+| Model | Example config fields | Worked result |
+| --- | --- | --- |
+| Token | `model = "token"`; `prompt_rate_per_million_micro_cents = 300000000`; `completion_rate_per_million_micro_cents = 1500000000` | $3/M prompt + $15/M completion. 1000 prompt tokens = 300,000; 500 completion tokens = 750,000; total 1,050,000 ($0.0105). |
+| Fixed | `model = "fixed"`; `cost_micro_cents = 100000` | Every call costs 100,000 ($0.001), independent of duration. |
+| Duration | `model = "duration"`; `rate_per_second_micro_cents = 5000000` | $0.05/second. A 1500 ms span costs 7,500,000 ($0.075). |
 
-| Route | Content |
+Token buckets are calculated independently as `round_half_up(tokens * rate, 1000000)` then added with checked arithmetic. Duration uses elapsed span time truncated to whole milliseconds and `round_half_up(duration_ms * rate, 1000)`. All intermediate monetary operations use checked i128; results exceeding i64 are rejected. Sub-dollar amounts display to four decimal places, larger amounts to two decimals after the rounding boundary; raw storage is not rounded to display precision.
+
+### Annotation format and precedence
+
+The downstream result's `_meta.cost` fields are optional:
+
+| Field | Meaning |
 | --- | --- |
-| `/` | Last 24 hours by default (override with inclusive `from`/`to` epoch ms): total calls, USD cost, p95 latency, failures, timeouts, top five server/tool pairs |
-| `/calls` | Retained calls newest first; filters `server`, `tool`, `trace`, `status`, `from`, `to`; `page`, `per_page` (default 50, max 200) |
-| `/calls/{tool_call_id}` | Complete cost observation and local trace hierarchy, external-parent annotations, link to other calls in the same trace; unknown IDs return 404 |
-| `/servers` | Persisted server configuration and default pricing references (not live connectivity) |
-| `/cost` | Inclusive time-range breakdowns by server, tool, and caller |
+| `total_micro_cents` | Explicit downstream-computed total; nonnegative i64. |
+| `prompt_tokens` | Nonnegative i64 prompt count. |
+| `completion_tokens` | Nonnegative i64 completion count. |
+| `currency` | If supplied, must be USD (case-insensitive). |
 
-Dashboard responses are not cached and carry a restrictive Content Security Policy. USD presentation uses integer rounding: four decimals below one dollar, two decimals with thousands separators otherwise. Latency uses milliseconds under 1000 and seconds with two decimals otherwise. Failure counts and rates include timeouts, also reported separately.
+1. Valid explicit total wins over all configured pricing (`CostSource::Annotation`, no applied pricing model).
+2. Otherwise use a matching server/tool pricing model, falling back to the server-wide default (`CostSource::PricingModel`).
+3. If no pricing model is available, use the zero fixed-rate fallback and warn. A token model without both token counts reports MissingTokens and records zero.
+
+Malformed annotations (wrong field types or structure) and unsupported currencies log a warning and are treated as absent, allowing the configured model to be applied. Negative totals or token counts, negative rates, missing required tokens, clock errors or arithmetic overflow log a warning and result in zero-cost attribution using the configured model. JSON-RPC errors and timeout results cannot supply cost annotations and use the configured model. A pricing lookup or sink failure does not change the tool response. The metrics update before successful database persistence, so metrics and retained counts can diverge during a storage failure.
+
+### Caller attribution
+
+The request metadata `params._meta.identity` object takes precedence over HTTP headers `X-Caller-Subject`, `X-Caller-Email`, `X-Caller-Role`. Missing or empty subject becomes `anonymous`; email and role are optional. This is self-asserted attribution, not verified identity. The gateway does not correlate callers to an authenticated user itself.
+
+### Tools backed by an LLM
+
+mcp-lens observes the MCP request/response boundary only. It cannot see an embedding model, completion API, summarization call or any other LLM operation that a downstream tool performs inside its implementation. It neither intercepts the tool's HTTP requests to an LLM provider nor infers prompt/completion token counts. Accurate per-token or explicit cost attribution requires the downstream server to participate by reporting trusted counts or a total. Fixed and Duration models are approximations; a Token model without the annotations produces a warning and zero cost. This is a structural limitation, not a promise of future automatic token detection.
 
 <h2 align="center">Operations</h2>
 
-### Health, readiness, and metrics
+### Health, readiness and metrics
 
-All endpoints share the MCP listener and existing Host validation.
+| Endpoint | Semantics |
+| --- | --- |
+| `GET /healthz` | HTTP 200 when process serves requests. No storage or downstream checks. Legacy `GET /health` returns 204. |
+| `GET /readyz` | HTTP 200 JSON when initialized, accepting work, the configured server registry is loaded with an enabled server, and SQLite returns the default tenant within 250 ms. Otherwise 503. Per-server array lists `up`, `down` or `disabled`; failed enabled probes appear as `downstream:<name>` checks without themselves forcing the whole gateway unready. |
+| `GET /metrics` | Prometheus text (version 0.0.4; cache-control no-store). |
 
-- `GET /healthz` returns 200 while the process serves requests. No storage or downstream calls are made.
-- `GET /readyz` returns 200 with JSON when the gateway is initialized, accepting work, SQLite returns the seeded default tenant in a bounded 250 ms storage-only query, and at least one downstream is enabled; otherwise 503. The `servers` array lists each configured server with its name, enabled flag and last-probe status (`up`, `down`, `disabled`). Unavailable enabled servers appear in `failed_checks` as `downstream:<name>` without forcing the whole gateway unready under the enabled-server rule.
-- `GET /metrics` emits Prometheus text with `Cache-Control: no-store`:
-  - `mcp_lens_tool_calls_total{server,tool,status}`
-  - `mcp_lens_cost_micro_cents_total{server,tool}`
-  - `mcp_lens_request_duration_seconds{server,tool}`
-  - `mcp_lens_inflight_requests` (aggregate across all servers, no new labels)
+The four instruments are:
 
-Counters are in-process and reset on restart. Event-derived values may briefly lag a call response; this is not the billing ledger. Metric label pairs are capped and overflow is grouped under `_other`.
+| Instrument | Type | Labels |
+| --- | --- | --- |
+| `mcp_lens_tool_calls_total` | Counter | `server`, `tool`, `status` |
+| `mcp_lens_cost_micro_cents_total` | Counter | `server`, `tool` |
+| `mcp_lens_request_duration_seconds` | Histogram | `server`, `tool`; bucket series also `le`; count and sum included |
+| `mcp_lens_inflight_requests` | Gauge | No labels; aggregate across all servers |
 
-### Storage and retention
+Instrument label pairs are capped (1024 normal series, excess grouped into `_other`); counters reset on restart and may lag responses briefly. Scrape through trusted monitoring ingress. Record latency, error, timeouts and persistence failure warnings; alert on unavailable enabled servers even when global readiness is 200.
 
-The embedded ordered SQLx migrations preserve legacy `request_spans`, create and seed `tenants` with `default`, add `cost_events` and correlated OTel `spans`, and create `pricing_models` and `server_config`. Migration failure stops startup. Gateway startup database open/migration and registry/cache initialization each have a 30-second application-level deadline. SQLite uses WAL, NORMAL synchronous mode, foreign keys on every connection, and a five-second busy timeout. The in-memory database uses a shared cache, is for testing only, and loses all data on restart. Keep file databases on a local writable filesystem; do not share WAL files over a network filesystem.
+Enabled servers are probed concurrently during startup with a real initialization handshake bounded by the smaller of the configured downstream deadline and two seconds, then an explicit close attempt with a separate 100 ms bound. A route last known down is rechecked on request; it returns 503 if unavailable. Actual client connections are independent and lazy per session. Probe status is not continuous health monitoring; established sessions can fail afterward.
 
-Back up the database with SQLite's online backup facility or stop the gateway cleanly before copying a database file. Do not copy only the main database file while a WAL writer is active. Test restoration and restrict file permissions to the gateway operator.
+### Database and retention
 
-Dashboard response preparation is bounded by 10 seconds (HTTP 503 on timeout), legacy HTTP request span writes by 5 seconds, and the SQLite span exporter by 10 seconds per batch. Cost inserts use transactions and retry `SQLITE_BUSY` / `SQLITE_LOCKED` three times after 10, 50, and 250 ms. The SQLite sink has a 30-second deadline instead of the transient sink's 100 ms. Responses do not wait for cost persistence; graceful shutdown drains pending costs and flushes spans before closing the pool. Abrupt failure, export queue saturation, or permanent storage errors can lose pending observations - there is no durable outbox or exactly-once delivery guarantee.
+SQLite uses embedded ordered SQLx migrations, WAL journal mode, NORMAL synchronous mode, foreign keys enabled, a five-second busy timeout and five-second pool acquisition timeout. The default stored tenant is `default`. Keep the database on a local writable filesystem, not a network-shared WAL mount. In-memory databases use shared cache and lose data on restart; use file-backed storage in production.
 
-Retention runs hourly by default with a 30-second pass deadline, deleting rows strictly older than the cutoff in transactions of at most 10,000 rows per table, logging each nonempty batch. A timed-out pass can resume at the next interval; previously committed batches remain deleted. It also prunes legacy HTTP request spans. Set days to `0` for unlimited retention. Deletion makes pages reusable but does not shrink the database file. Pricing and tenant rows are not pruned.
+Writes are transactional. Cost inserts retry SQLITE_BUSY/SQLITE_LOCKED up to three times (10, 50, 250 ms delays); cost attribution applies an outer 30-second SQLite sink deadline. Pricing lookup is bounded at 100 ms. A sampled span batch export to SQLite has a 10-second deadline. Gateway startup DB open/migration and registry/cache preparation each have a 30-second application deadline. Legacy HTTP observation writes wait at most five seconds; dashboard response preparation is bounded by 10 seconds with HTTP 503/no-store on timeout.
+
+Retention defaults to 30 days and runs hourly, with a 30-second pass bound. It deletes rows strictly older than the cutoff in transactions containing at most 10,000 rows per table, pruning cost events, sampled spans and legacy HTTP requests. Each nonempty batch logs the row count; previously committed batches remain deleted if a pass times out. Pricing/server/tenant metadata are not pruned. Set `storage.retention_days = 0` (or `MCP_LENS_RETENTION_DAYS=0`) to disable. Deletion releases reusable SQLite pages, not necessarily disk space. Monitor DB size and configure retention to fit storage capacity.
+
+Back up using SQLite's online backup facility or stop the process cleanly before copying a consistent database. Do not copy only the main DB file while a writer is using WAL. Store backups on separate protected media, and test restoration. Before an upgrade preserve both a consistent DB backup and the effective configuration; migrate against a copy if possible.
 
 ### Graceful shutdown
 
-SIGTERM and SIGINT stop admission of new tool calls and stop the HTTP listener. In-flight tool calls across all servers share one grace period; at expiry, outstanding calls are cancelled, log a WARN, and receive a shutdown JSON-RPC error. All session managers are cancelled and downstream transports are closed concurrently, not with a separate grace period per server. Normal drain exits with code 0; forced cancellation or transport cleanup exceeding the shared bound exits non-zero. The existing fixed, bounded cancellation-response cleanup and final pending cost/OTLP flush remain (final persistence is not a per-server grace period). Retention shutdown waits at most 5 seconds, cost drain 35 seconds, SDK shutdown defaults to 5 seconds per span processor, and SQLite pool close 10 seconds. Failed drain or cleanup produces a nonzero exit. These are application-level async bounds, not a guarantee that a kernel-blocked disk syscall or runtime thread can be forcibly interrupted.
+On SIGINT or SIGTERM, stop admitting new tool calls and stop the HTTP listener. In-flight calls across all servers share a single configured grace period (30 seconds by default). At expiry, outstanding calls are cancelled, WARN logged, and the gateway attempts to return JSON-RPC error -32003; a connection may instead close before the response is delivered. Session managers are cancelled and transports closed concurrently using the shared cleanup budget, with brief bounded cancellation-response cleanup. The process exits 0 on clean drain; forced cancellation, timed-out cleanup or shutdown errors yield nonzero status.
 
-### JSON logging
+Additional finalization is bounded separately: stop retention (5 s), drain pending costs (35 s), SDK shutdown (5 s per span processor by default), close the SQLite pool (10 s). The grace setting is **not** a strict maximum whole-process exit time including those steps. Async deadlines bound application waits, not a blocked OS filesystem syscall or all synchronous work. Sudden process termination or failing sinks can lose pending observations; use an adequate supervisor termination budget.
 
-`MCP_LENS_LOG_FORMAT=json` emits structured logs; server_name, trace_id, span_id, and tool_call_id are included in the active tracing span fields, including cost processing and forced cancellation. The HTTP request-completion INFO event for every accepted routed MCP request carries the routed server_name in its mcp_route span; rejected paths do not emit that event. Startup logs enumerate enabled servers and whether the bare MCP endpoint is enabled. Unrelated logs do not carry tool-call trace context.
+### Structured logging and troubleshooting
 
-<h2 align="center">Docker</h2>
+Set `MCP_LENS_LOG_FORMAT=json` or `[observability] log_format = "json"` to emit structured JSON through tracing-subscriber. Each accepted MCP HTTP completion INFO record carries the routed `server_name` in its `mcp_route` span; tool-call context includes trace_id, span_id and tool_call_id in active spans. Rejected route paths return before emitting the accepted-completion record. Other log lines need not have a tool context. Fields include timestamp/level/target/message and active span fields. Example shape (values illustrative):
 
-```sh
-docker build -t mcp-lens .
-docker run --rm -p 127.0.0.1:8080:8080 \
-  -e MCP_LENS_DOWNSTREAM_HTTP=http://mcp-server:9000/mcp \
-  -e OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 \
-  -v mcp-lens-data:/data \
-  mcp-lens
+```json
+{
+  "timestamp": "2026-12-22T12:00:00Z",
+  "level": "INFO",
+  "fields": {"message": "MCP HTTP request completed", "method": "POST", "status": 200},
+  "span": {"server_name": "local-tools", "name": "mcp_route"},
+  "target": "mcp_lens_core"
+}
 ```
 
-The Dockerfile builds the locked gateway release binary and copies it into a distroless Debian 12 image running as non-root (UID/GID 65532), with `/data` as its working directory and persistent database location. The image defaults to port 8080 and listens on all interfaces; `MCP_LENS_PORT` is also a build argument for the exposed port. Its healthcheck runs the binary's `healthcheck` command against the running listener at `/healthz`. Use `docker exec <running-container> /usr/local/bin/mcp-lens-gateway healthcheck` to check a running container. Attach the container to the network containing the MCP and OTLP services (add `--network <network-name>` to the example). The current release workflow publishes native binary artifacts, not registry images; build this image locally. Stdio deployments must bundle their downstream executable separately - the distroless image has no shell or Python interpreter.
+Startup logs list enabled servers, effective configuration and whether the bare route is enabled. The gateway logs failures, missing pricing models with zero-cost fallback, invalid cost annotations and telemetry errors. Treat raw logs as potentially sensitive; SDK/exporter/downstream messages can contain user data. OTLP spans are sent over HTTP/protobuf; configure a trusted collector and headers via the reference above. The gateway does not implement its own export retry/backoff stack; behavior depends on the SDK and its configuration.
+
+### Docker deployment
+
+The Quick start Docker command is an environment-only single-server deployment. For multiple servers/prices, use a TOML file with HTTP URLs reachable from the container; mount it read-only and use a named volume for /data. The Dockerfile defaults to `MCP_LENS_DB_PATH=/data/mcp-lens.db`, `MCP_LENS_BIND_ADDR=0.0.0.0`, `MCP_LENS_PORT=8080`; those environment values override TOML. To use another port change both the runtime port and mapping, and set the build argument for matching EXPOSE metadata.
+
+```sh
+docker run --rm --name mcp-lens -p 127.0.0.1:8080:8080 \
+  --mount "type=bind,source=$PWD/mcp-lens.toml,target=/data/mcp-lens.toml,readonly" \
+  -v mcp-lens-data:/data \
+  mcp-lens --config /data/mcp-lens.toml
+```
+
+Run the command after building the image and replacing the source-tree Python fixture with actual container-accessible downstreams. The mounted file must be readable by UID/GID 65532. The named volume stores the database; do not remove it accidentally. If the downstream and collector belong to a Docker network, attach the gateway to that existing network and use their service names/ports. `127.0.0.1` inside a container refers to that container; do not use the host loopback URL for an external downstream. Stdio deployments must supply a compatible downstream executable and its dependencies separately; the distroless image has no shell or Python interpreter.
+
+While the container is running, its built-in healthcheck executes the gateway's CLI against configured port /healthz. You can invoke the same check directly:
+
+```sh
+docker exec mcp-lens /usr/local/bin/mcp-lens-gateway healthcheck
+```
+
+A standalone healthcheck container cannot probe another container's loopback listener without sharing its network namespace. The current workflow does not build/publish registry images; source Docker builds are the alternative until the candidate pipeline is verified.
+
+### Production deployment checklist
+
+| Check | Action |
+| --- | --- |
+| Network boundary | Keep the gateway private. Use an authenticated reverse proxy that terminates TLS; never publish the gateway directly to an untrusted network. |
+| Authentication and routing | Authorize access to tool paths and dashboard/metrics at ingress; forward approved Host headers and set `listener.allowed_hosts` explicitly if using DNS names. Ensure the proxy supports Streamable HTTP/SSE without unwanted buffering and preserves session/version headers. |
+| Identity | Validate or replace both `params._meta.identity` and untrusted `X-Caller-*` headers using verified caller information. |
+| Runtime limits | Configure ingress request body, concurrent sessions/connections, request rate and timeout budgets. Use realistic server-specific rates and trusted tools; pool size is not an HTTP concurrency cap. |
+| Downstreams and collector | Use trusted executable paths/URLs, define intended prices, verify each enabled server's readiness, set OTLP collector and credentials, and inspect logs and correlated spans. |
+| Storage | Local writable restricted SQLite directory, durable volume, regular consistent backups, tested restore, retention and monitoring of disk size/free space. |
+| Monitoring | Scrape /metrics, probe /healthz and /readyz, alert on per-server probe status, errors, timeouts, slow requests and telemetry sink failures. |
+| Lifecycle | Use a process supervisor, send SIGTERM and allow the configured grace plus finalization, test restart and recovery, protect logs and DB files. |
+| Release gates | Validate candidate artifacts/checksums and container publish/smoke after workflow fixes; resolve exact aggregate overflow before depending on release-grade accounting. |
 
 <h2 align="center">Security</h2>
 
-This single-binary gateway has no built-in authentication or TLS. Deploy behind a reverse proxy that terminates TLS and authenticates clients, including the metrics and dashboard endpoints. Only trusted proxies should reach the gateway.
+mcp-lens deliberately does not implement built-in authentication, authorization, TLS termination, caller identity verification, or multi-tenant access controls. It accepts metadata supplied in the MCP body and headers. An authenticated reverse proxy is the production trust boundary: only trusted proxies/clients should reach the listener. Identity is never a substitute for authentication; the body metadata object takes precedence over headers, so merely stripping caller headers cannot prevent identity spoofing.
 
-- The proxy must forward an allowed loopback `Host` header matching the configured port, or a name explicitly listed in `listener.allowed_hosts` (case-insensitive; a name without a port accepts any port, with-port entries match exactly). This is not authentication.
-- Inbound caller identity is asserted metadata. If trusted caller attribution is required, authenticate at the proxy and validate or replace both the JSON-RPC `params._meta.identity` object and the `X-Caller-*` headers. Removing only untrusted headers is insufficient because the identity object takes precedence. Do not use this metadata for authorization.
-- Do not expose raw logs containing caller details.
-- Protect the database and logs: events may contain caller email and role, and stored downstream URLs and arguments may contain secrets. Allow only operator-trusted downstream executables and URLs; a local stdio command executes with the gateway user's privileges. Set request-size, concurrency and rate limits at the authenticated ingress.
+Host checks protect against unexpected authorities and help limit DNS rebinding; they are not access control. The default accepted hosts are loopback `127.0.0.1:<port>` and `localhost:<port>` (localhost case-insensitive; without port accepted for port 80). Add explicit authorities to `listener.allowed_hosts`; matching is case-insensitive, entries with a port match exactly, entries without a port match the hostname. For example, behind an authenticated local proxy:
+
+```toml
+[listener]
+host = "127.0.0.1"
+port = 8080
+allowed_hosts = ["mcp.example.com"]
+```
+
+Use your actual trusted DNS authority, not a wildcard. Do not allow an untrusted direct client to set its own trusted identity.
+
+| Attack surface | Current mitigation and residual risk |
+| --- | --- |
+| SQL injection | SQLx parameterized, compile-time checked queries for persisted data and filters; no untrusted SQL string assembly. Protect database file permissions. |
+| Cross-site scripting | Maud escapes dynamic HTML; trusted static CSS/badges are the only raw constants. Relative encoded links, restrictive CSP and no-store on dashboard responses. |
+| Denial of service | Bounded downstream calls/connect/probes, bounded database waits at gateway boundaries, SQLite connection pool max and metrics series cap. No gateway-wide HTTP connection/session admission limit: enforce ingress concurrency, body/rate limits and supervisor resource budgets. Large traces/queries still require careful operational limits. |
+| Log injection and privacy | Structured JSON escapes field content, config summaries redact URL paths/credentials and argument values, malformed TOML diagnostics avoid source text. Downstream messages, user metadata, URLs, server configuration and span attributes can still contain sensitive data. Restrict log/dashboard access and avoid secrets in caller/tool metadata. |
+| Untrusted downstreams | Only configure trusted operator-controlled processes/URLs; stdio children run with the gateway user's privileges. HTTP redirects are disabled. Explicit cost annotations are trusted, not independently validated against an LLM provider invoice. |
+
+The Docker image runs as non-root (65532:65532) with a separate data directory. Built-in Host and path routing checks do not provide tenant isolation or prevent an authenticated caller from invoking any tools the downstream exposes; enforce that policy outside the gateway.
 
 <h2 align="center">Known limitations</h2>
 
-- Internal LLM usage remains invisible at the MCP boundary; accurate costs require downstream annotations. Token pricing without token counts yields zero-cost events with a warning; Fixed and Duration prices are approximations. USD is the only supported currency.
-- Trace context is extracted and injected per `tools/call`. A parent on `initialize` is not inherited by later calls; the agent must send `traceparent` on each tool call. HTTP W3C headers are manually injected on downstream requests, not propagated into arbitrary internal tool network calls. Sampling below 1.0 can omit local spans even when cost events are retained.
-- The `tenants` schema and default row exist, but all gateway events use `default`. Authorization, tenant-scoped trace access, and multi-tenant isolation are not implemented.
-- External parent spans are not persisted unless observed by this gateway; trace hierarchy includes locally observed spans.
-- The broker supports the initialize/session MCP lifecycle through 2025-11-25. Newer stateless discovery/subscription lifecycle and byte-for-byte unknown extension forwarding are not implemented.
-- The dashboard displays persisted observations, which may lag an in-flight tool call or pending span export.
-- Multi-server routing is single-process, not multi-tenant routing. There is no built-in authentication or TLS, global tool discovery, or continuous downstream health monitoring. Deploy behind an authenticated TLS reverse proxy.
-- The ready endpoint reports last initialization probe status; an established session can subsequently fail independently. Cleanup is bounded, but arbitrary external task cancellation can bypass an explicit probe close. The shutdown grace covers the shared drain, not a strict whole-process deadline including response cleanup and final telemetry flush.
-- Server names must be path-safe slugs; historical non-slug database records are readable but are not automatically renamed. See the upgrade instructions above.
-- Cost/trace persistence is asynchronous and best-effort on permanent sink/export errors or abrupt process termination; there is no durable outbox or exactly-once guarantee. Pricing and registry updates are additive, not subtractive. Caller identity and downstream pricing annotations are not independently verified. An independently cancelled request may end its span without submitting a cost event.
-- Cost events store non-negative signed 64-bit amounts. Very large individual prices can sum beyond SQLite's signed 64-bit aggregate range, causing summary queries to fail instead of returning a total; the legacy HTTP-cost aggregate can also fail. Readiness uses a storage-only probe and is independent of aggregate sums. Use realistic rates and trusted annotations. Exact aggregate totals beyond the signed 64-bit storage/API representation require a wider accounting design before release.
+- **LLM cost blind spot:** only MCP-level traffic is visible; internal model calls require explicit downstream cost/token annotations. USD-only pricing, Fixed and Duration estimates, trust in supplied annotations.
+- **Trace inheritance:** extraction/injection is per `tools/call`; a traceparent on initialize is not inherited. HTTP W3C headers are injected manually; internal downstream networking is not observed. Baggage is checked for valid header value, not a complete W3C baggage grammar.
+- **Sampling and trace hierarchy:** sampling below 1.0 can omit spans while cost events remain; external parent span IDs are references only, not persisted unless the gateway observes those spans. Arbitrary cancellation can finish a span without creating a cost event.
+- **MCP protocol:** session-aware initialize lifecycle through 2025-11-25; newer stateless discovery/subscription lifecycle and exact byte-for-byte forwarding of unknown extensions are not supported. No aggregated global tool discovery.
+- **Tenancy/auth:** tenants schema and default row exist; the gateway uses `default` for all events and does not enforce tenant authorization. Multi-server routing is single-process, not multi-tenant routing. No authentication, TLS or verified caller identity.
+- **Server name slugs:** path-unsafe names are rejected on active configuration; historical database rows remain readable and are not renamed.
+- **Pricing and telemetry durability:** cost/trace persistence is asynchronous, best-effort; no durable outbox, exactly-once guarantee or independent annotation verification. Cost results can be lost on abrupt termination or permanent sink/export failure. Metrics are process-local and not a billing ledger. There is no gateway-managed exponential backoff for OTLP exports; exporter behavior depends on the SDK.
+- **Aggregate range:** per-event amounts fit signed i64. Summing sufficiently large valid costs in SQLite can exceed that range; dashboard summary/cost views return an error rather than a silently clamped or floating-point total. The storage-only readiness probe is independent of aggregate sums. Exact wider aggregate accounting is unresolved and a release blocker.
+- **Probes and shutdown:** readiness uses the last initialization probe; unavailable servers are retried on route requests, not continuously monitored. Arbitrary task cancellation may bypass explicit probe close; the shutdown grace covers shared drain rather than a strict whole-process exit budget.
+- **Resource and status limits:** no global admission cap for sessions or outstanding reverse requests; use ingress limits. Large local trace hierarchies and summary queries may be expensive. A downstream error identical to the gateway timeout code/message/no-data tuple can be classified as a timeout; typed error provenance is not yet implemented.
+- **Configuration:** registry/prices are additive, not authoritative deletes. A failed multi-row configuration update can leave previously committed rows; there is no atomic replacement of the entire registry.
+- **Release pipeline:** native release builds and checksums are configured, but the current tag guard rejects release-candidate tags and the workflow does not publish Docker images. Candidate workflow and actual artifact verification are required before tagging stable v1.0.0.
 
-<h2 align="center">Development</h2>
+<h2 align="center">Upgrading to v1.0.0</h2>
+
+No v0.x releases have been published. v1.0.0 will be the first public release once its release gates pass. The earlier workspace versions describe development milestones, not previously published release binaries. There is no published v0.x upgrade path to choose from. When upgrading an existing source checkout or SQLite database, take a consistent backup of the database and configuration and test the migration using a copy before replacing the running binary. Embedded migrations are applied at startup; a migration error prevents serving.
+
+The CHANGELOG migration entry is:
+
+> Breaking configuration validation: downstream server names must be 1-64 ASCII letters, digits, hyphens or underscores, without a leading hyphen. Rename invalid `[[servers]].name` values (or `MCP_LENS_SERVER_NAME`), update corresponding `[[pricing]].server` entries and client endpoint paths. Historical database rows are preserved; no automatic data rename is performed.
+
+1. Rename invalid `[[servers]].name` values (including names with slash, space, dot or other disallowed characters) to unique slugs.
+2. Update every corresponding `[[pricing]].server`.
+3. Update `MCP_LENS_SERVER_NAME` if set.
+4. Update client URLs from `/mcp/{old_name}` to `/mcp/{new_name}` (or your custom base path).
+
+Historical SQLite rows with non-slug names remain readable and visible in the /servers dashboard. No automatic database rename or deletion is performed. Invalid active config fails fast with a message naming the invalid value, for example `servers.name = "bad/name": expected a slug of 1 to 64 ASCII alphanumeric, hyphen or underscore characters, not beginning with a hyphen`. Stored observations retain their original names. Back up and manage historical rows explicitly instead of rewriting them automatically. After upgrade, verify health, individual downstream readiness, metrics and a representative tool call with its trace and cost event.
+
+<h2 align="center">Development and contribution</h2>
+
+Rust 1.100.1 is pinned; use Python 3 for integration fixtures. From the repository root, run:
 
 ```sh
-cargo fmt --all -- --check
-cargo build --workspace --locked
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo audit
+cargo fmt --all --check
+cargo clippy --all-targets --workspace --locked -- -D warnings
+cargo test --all --locked
+cargo build --release --workspace --locked
+cargo audit --deny warnings
 ```
 
-CI runs formatting, locked builds/tests, strict Clippy and dependency audits; Dependabot checks Cargo updates weekly. Native release builds target Linux and macOS on x86-64 and AArch64, with SHA256SUMS published alongside the binaries. See the security entries in the changelog for the SQLite and chrono dependency advisory resolutions. The final tag is created manually only after release-candidate workflow verification. Candidate tag support and Docker publication still need to be added and verified and are release blockers; see VERSIONING.md. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for local setup and review conventions, [`VERSIONING.md`](VERSIONING.md) for the release policy, and [`CHANGELOG.md`](CHANGELOG.md) for history.
+Install `cargo-audit` v0.23.0 if not present (`cargo install cargo-audit --version 0.23.0 --locked`). CI runs formatting, locked release builds/tests, strict Clippy and dependency auditing. Native release matrix targets x86-64/AArch64 Linux GNU and macOS, with SHA256SUMS for all four binaries; do not tag v1.0.0 until candidate and Docker publication blockers have been fixed and the candidate verified.
+
+Keep changes focused, document behavior and limitations, write deterministic regression tests, and open draft pull requests for human review. See [CONTRIBUTING.md](CONTRIBUTING.md) for development and SQLx metadata regeneration, [VERSIONING.md](VERSIONING.md) for the release policy and [CHANGELOG.md](CHANGELOG.md) for historical changes.
 
 <h2 align="center">License</h2>
 
-Licensed under Apache-2.0; see [LICENSE](LICENSE).
+Licensed under Apache-2.0. See [LICENSE](LICENSE).
