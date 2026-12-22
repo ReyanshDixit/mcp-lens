@@ -1111,12 +1111,14 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
 name = "mcp-lens-gateway"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "mcp-lens-core",
  "mcp-lens-storage-sqlite",

@@ -1,3 +1,4 @@
+use crate::cost::CostAttributor;
 use crate::{http_transport::TraceHttpClient, trace_context::ToolSpan};
 use futures::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use opentelemetry_sdk::trace::SdkTracer;
@@ -251,6 +252,7 @@ pub struct LensServer {
     config: BrokerConfig,
     session: OnceCell<DownstreamSession>,
     info: OnceCell<ServerConfig>,
+    cost: CostAttributor,
 }
 
 impl LensServer {
@@ -260,6 +262,15 @@ impl LensServer {
         context: RequestContext<RoleServer>,
     ) -> Reply {
         let mut meta = context.meta.clone();
+        let cost_call = if let ClientRequest::CallToolRequest(call) = &request {
+            let headers = context
+                .extensions
+                .get::<http::request::Parts>()
+                .map(|parts| &parts.headers);
+            Some(self.cost.begin(&call.params.name, &meta, headers))
+        } else {
+            None
+        };
         let trace = if let ClientRequest::CallToolRequest(call) = &request {
             let session = context
                 .extensions
@@ -317,7 +328,10 @@ impl LensServer {
             }
         };
         if let Some(span) = trace {
-            span.finish(&result);
+            let (start, end) = span.finish(&result);
+            if let Some(call) = cost_call {
+                self.cost.submit(call, &result, start, end);
+            }
         }
         result
     }
@@ -598,6 +612,7 @@ impl ServerHandler for LensServer {
 
 pub fn streamable_http(
     config: BrokerConfig,
+    cost: CostAttributor,
 ) -> StreamableHttpService<LensServer, LocalSessionManager> {
     StreamableHttpService::new(
         move || {
@@ -605,6 +620,7 @@ pub fn streamable_http(
                 config: config.clone(),
                 session: OnceCell::new(),
                 info: OnceCell::new(),
+                cost: cost.clone(),
             })
         },
         Arc::new(LocalSessionManager::default()),

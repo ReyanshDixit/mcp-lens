@@ -8,6 +8,7 @@ use axum::{
 };
 use mcp_lens_core::{
     RequestSpan, SpanStore, compute_cost_microusd,
+    cost::CostAttributor,
     protocol::{BrokerConfig, Downstream},
 };
 use mcp_lens_storage_sqlite::SqliteStore;
@@ -116,8 +117,13 @@ async fn observe(State(state): State<GatewayState>, request: Request, next: Next
     response
 }
 
+#[cfg(test)]
 fn build_app(state: GatewayState) -> Router {
-    let service = mcp_lens_core::protocol::streamable_http(state.broker.clone());
+    build_app_with_cost(state, CostAttributor::transient("downstream"))
+}
+
+fn build_app_with_cost(state: GatewayState, cost: CostAttributor) -> Router {
+    let service = mcp_lens_core::protocol::streamable_http(state.broker.clone(), cost);
     let http = state.http.clone();
     let mcp = Router::new()
         .route_service(&http.path, service)
@@ -181,7 +187,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             tracer: provider.tracer("mcp-lens"),
         },
     };
-    let app = build_app(state);
+    let server_name = match std::env::var("MCP_LENS_SERVER_NAME") {
+        Ok(name) if !name.trim().is_empty() => name,
+        Ok(_) => return Err("MCP_LENS_SERVER_NAME must not be empty".into()),
+        Err(std::env::VarError::NotPresent) => "downstream".into(),
+        Err(error) => return Err(error.into()),
+    };
+    let cost = CostAttributor::transient(server_name);
+    let app = build_app_with_cost(state, cost.clone());
     let listener = tokio::net::TcpListener::bind(http.bind_address()).await?;
     tracing::info!(address = %listener.local_addr()?, path = %http.path, "gateway listening");
     axum::serve(listener, app)
@@ -191,9 +204,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
         })
         .await?;
+    cost.drain().await;
     tokio::task::spawn_blocking(move || provider.shutdown()).await??;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod cost_tests;
