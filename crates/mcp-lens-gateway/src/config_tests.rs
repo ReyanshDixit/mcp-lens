@@ -520,3 +520,55 @@ fn multiple_enabled_servers_are_accepted_and_legacy_multi_config_is_rejected() {
             .contains("no enabled server")
     );
 }
+
+#[test]
+fn server_names_require_path_safe_slugs() {
+    let longest = "a".repeat(64);
+    let overly_long = "a".repeat(65);
+    let config_for = |name: &str| {
+        parse(&format!(
+            "[[servers]]\nname={}\ntransport='stdio'\ncommand='python3'",
+            serde_json::to_string(name).unwrap()
+        ))
+    };
+    for valid in [
+        "fs",
+        "db-primary_1",
+        "Z_9",
+        "_internal",
+        "9",
+        longest.as_str(),
+    ] {
+        config_for(valid).validate().unwrap();
+    }
+    for invalid_name in [
+        "fs/read",
+        "two words",
+        "",
+        "-bad",
+        "db.test",
+        "db%2F",
+        "non\u{00e9}",
+        overly_long.as_str(),
+    ] {
+        let error = config_for(invalid_name).validate().unwrap_err().to_string();
+        assert!(error.contains("servers.name"), "{error}");
+        assert!(error.contains(&format!("{invalid_name:?}")), "{error}");
+        assert!(error.contains("1 to 64 ASCII alphanumeric, hyphen or underscore characters, not beginning with a hyphen"), "{error}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let implicit = dir.path().join("absent.toml");
+    let error = Config::load_with(None, &implicit, |key| {
+        Ok(match key {
+            "MCP_LENS_DOWNSTREAM_COMMAND" => Some("python3".to_owned()),
+            "MCP_LENS_SERVER_NAME" => Some("legacy/path".to_owned()),
+            _ => None,
+        })
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("servers.name") && error.contains("legacy/path"),
+        "{error}"
+    );
+}

@@ -149,8 +149,18 @@ fn positive_timer(key: &str, value: u64, duration: Duration) -> Result<(), Error
 impl Server {
     fn validate(&self) -> Result<(), Error> {
         let key = |field: &str| format!("servers[{}].{field}", self.name);
-        if self.name.trim().is_empty() {
-            return Err(invalid("servers.name", &self.name, "nonempty server name"));
+        if !(1..=64).contains(&self.name.len())
+            || self.name.starts_with('-')
+            || !self
+                .name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return Err(invalid(
+                "servers.name",
+                &self.name,
+                "a slug of 1 to 64 ASCII alphanumeric, hyphen or underscore characters, not beginning with a hyphen",
+            ));
         }
         match self.transport.as_str() {
             "stdio" => {

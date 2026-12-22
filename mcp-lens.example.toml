@@ -32,14 +32,14 @@ downstream_ms = 30000 # MCP_LENS_TIMEOUT_MS; positive
 # Each enabled server has its own /mcp/<name> endpoint; bare /mcp works with exactly one enabled server.
 # This local fixture runs from a source checkout; replace it for production.
 [[servers]]
-name = "local-tools" # Unique registry and cost label
+name = "local-tools" # Unique slug: 1-64 ASCII letters/digits/hyphen/underscore; no leading hyphen
 transport = "stdio" # Spawn the configured child process
 command = "python3" # Executable on PATH (or an absolute path)
 args = ["crates/mcp-lens-gateway/tests/fixtures/cost_stdio.py"] # Optional child arguments
 enabled = true # Enable /mcp/local-tools and the bare alias when sole enabled server
 
 [[servers]]
-name = "remote-tools" # Separate registered downstream
+name = "remote-tools" # Separate registered downstream; same slug constraint
 transport = "http" # Streamable HTTP client transport
 url = "http://127.0.0.1:9000/mcp" # Absolute MCP endpoint
 enabled = false # Set true to serve /mcp/remote-tools alongside /mcp/local-tools.
