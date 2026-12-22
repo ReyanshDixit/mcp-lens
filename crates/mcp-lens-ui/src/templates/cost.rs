@@ -2,26 +2,26 @@ use super::{
     layout::{empty, page},
     summary::{range_fields, range_indicator},
 };
-use crate::{format::format_micro_cents_to_usd, routes::TimeRange};
+use crate::{format::format_aggregate_micro_cents_to_usd, routes::TimeRange};
 use maud::{Html, html};
 use std::collections::BTreeSet;
 
-fn table(title: &str, label: &str, rows: &[(String, i64)], total: i64) -> Html {
+fn table(title: &str, label: &str, rows: &[(String, i128)], total: i128) -> Html {
     html! {
         h2 { (title) }
         @if rows.is_empty() {
             (empty("No costs recorded in this time range"))
-            p { "Total: " (format_micro_cents_to_usd(total)) }
+            p { "Total: " (format_aggregate_micro_cents_to_usd(total)) }
         } @else {
             div class="table-wrap" {
                 table {
                     thead { tr { th { (label) } th class="num" { "Cost (USD)" } } }
                     tbody {
                         @for (key,cost) in rows {
-                            tr { td { (key) } td class="num" { (format_micro_cents_to_usd(*cost)) } }
+                            tr { td { (key) } td class="num" { (format_aggregate_micro_cents_to_usd(*cost)) } }
                         }
                     }
-                    tfoot { tr { td { "Total" } td class="num" { (format_micro_cents_to_usd(total)) } } }
+                    tfoot { tr { td { "Total" } td class="num" { (format_aggregate_micro_cents_to_usd(total)) } } }
                 }
             }
         }
@@ -32,8 +32,8 @@ pub(crate) fn render(
     range: TimeRange,
     options: &BTreeSet<String>,
     selected: Option<&str>,
-    breakdowns: [&[(String, i64)]; 3],
-    totals: [i64; 3],
+    breakdowns: [&[(String, i128)]; 3],
+    totals: [i128; 3],
 ) -> Html {
     page(
         "Cost",

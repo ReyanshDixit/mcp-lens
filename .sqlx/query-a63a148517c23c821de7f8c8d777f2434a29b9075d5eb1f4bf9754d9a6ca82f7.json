@@ -1,0 +1,42 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH filtered AS (\n                SELECT latency_ms, status FROM cost_events\n                WHERE tenant_id = ? AND timestamp BETWEEN ? AND ?\n            ), aggregated AS (\n                SELECT COUNT(*) AS calls,\n                    SUM(status <> 'ok') AS failures, SUM(status = 'timeout') AS timeouts\n                FROM filtered\n            )\n            SELECT calls AS \"total_calls!: i64\",\n                COALESCE((\n                    SELECT latency_ms FROM filtered ORDER BY latency_ms LIMIT 1\n                    OFFSET (SELECT calls / 100 * 95 + calls % 100 * 95 / 100 FROM aggregated)\n                ),0) AS \"p95!: i64\",\n                COALESCE(failures,0) AS \"failures!: i64\", COALESCE(timeouts,0) AS \"timeouts!: i64\"\n            FROM aggregated",
+  "describe": {
+    "columns": [
+      {
+        "name": "total_calls!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "p95!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "failures!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "timeouts!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a63a148517c23c821de7f8c8d777f2434a29b9075d5eb1f4bf9754d9a6ca82f7"
+}

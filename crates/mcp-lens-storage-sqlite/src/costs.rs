@@ -1,12 +1,16 @@
 use crate::{SqliteStore, storage_error};
 use async_trait::async_trait;
+use futures::TryStreamExt;
 use mcp_lens_core::{
     StorageError,
     cost::{CallStatus, CallerIdentity, CostError, CostEvent, CostSink, PricingConfigSource},
     pricing::{CostSource, PricingModel},
 };
 use sqlx::SqlitePool;
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::Duration,
+};
 use tokio::sync::RwLock;
 
 fn status_text(status: CallStatus) -> &'static str {
@@ -29,6 +33,13 @@ fn invalid(message: &str) -> StorageError {
         std::io::ErrorKind::InvalidData,
         message,
     ))
+}
+
+pub(crate) fn accumulate_cost(total: &mut i128, cost: i64) -> Result<(), StorageError> {
+    *total = total
+        .checked_add(i128::from(cost))
+        .ok_or_else(|| invalid("cost total exceeds i128"))?;
+    Ok(())
 }
 
 fn busy(error: &sqlx::Error) -> bool {
@@ -366,9 +377,17 @@ impl SqliteStore {
         tenant_id: &str,
         from: i64,
         to: i64,
-    ) -> Result<Vec<(String, i64)>, StorageError> {
-        Ok(sqlx::query!("SELECT server_name, SUM(cost_micro_cents) AS \"total!: i64\" FROM cost_events WHERE tenant_id = ? AND timestamp BETWEEN ? AND ? GROUP BY server_name ORDER BY server_name", tenant_id, from, to)
-            .fetch_all(&self.pool).await.map_err(storage_error)?.into_iter().map(|r| (r.server_name, r.total)).collect())
+    ) -> Result<Vec<(String, i128)>, StorageError> {
+        let mut totals = BTreeMap::new();
+        let mut rows = sqlx::query!("SELECT server_name, cost_micro_cents FROM cost_events WHERE tenant_id = ? AND timestamp BETWEEN ? AND ?", tenant_id, from, to)
+            .fetch(&self.pool);
+        while let Some(row) = rows.try_next().await.map_err(storage_error)? {
+            accumulate_cost(
+                totals.entry(row.server_name).or_default(),
+                row.cost_micro_cents,
+            )?;
+        }
+        Ok(totals.into_iter().collect())
     }
 
     pub async fn cost_summary_by_tool(
@@ -377,9 +396,17 @@ impl SqliteStore {
         server_name: &str,
         from: i64,
         to: i64,
-    ) -> Result<Vec<(String, i64)>, StorageError> {
-        Ok(sqlx::query!("SELECT tool_name, SUM(cost_micro_cents) AS \"total!: i64\" FROM cost_events WHERE tenant_id = ? AND server_name = ? AND timestamp BETWEEN ? AND ? GROUP BY tool_name ORDER BY tool_name", tenant_id, server_name, from, to)
-            .fetch_all(&self.pool).await.map_err(storage_error)?.into_iter().map(|r| (r.tool_name, r.total)).collect())
+    ) -> Result<Vec<(String, i128)>, StorageError> {
+        let mut totals = BTreeMap::new();
+        let mut rows = sqlx::query!("SELECT tool_name, cost_micro_cents FROM cost_events WHERE tenant_id = ? AND server_name = ? AND timestamp BETWEEN ? AND ?", tenant_id, server_name, from, to)
+            .fetch(&self.pool);
+        while let Some(row) = rows.try_next().await.map_err(storage_error)? {
+            accumulate_cost(
+                totals.entry(row.tool_name).or_default(),
+                row.cost_micro_cents,
+            )?;
+        }
+        Ok(totals.into_iter().collect())
     }
 
     pub async fn cost_summary_by_caller(
@@ -387,9 +414,17 @@ impl SqliteStore {
         tenant_id: &str,
         from: i64,
         to: i64,
-    ) -> Result<Vec<(String, i64)>, StorageError> {
-        Ok(sqlx::query!("SELECT caller_subject, SUM(cost_micro_cents) AS \"total!: i64\" FROM cost_events WHERE tenant_id = ? AND timestamp BETWEEN ? AND ? GROUP BY caller_subject ORDER BY caller_subject", tenant_id, from, to)
-            .fetch_all(&self.pool).await.map_err(storage_error)?.into_iter().map(|r| (r.caller_subject, r.total)).collect())
+    ) -> Result<Vec<(String, i128)>, StorageError> {
+        let mut totals = BTreeMap::new();
+        let mut rows = sqlx::query!("SELECT caller_subject, cost_micro_cents FROM cost_events WHERE tenant_id = ? AND timestamp BETWEEN ? AND ?", tenant_id, from, to)
+            .fetch(&self.pool);
+        while let Some(row) = rows.try_next().await.map_err(storage_error)? {
+            accumulate_cost(
+                totals.entry(row.caller_subject).or_default(),
+                row.cost_micro_cents,
+            )?;
+        }
+        Ok(totals.into_iter().collect())
     }
 
     pub async fn get_tenant(&self, id: &str) -> Result<Option<Tenant>, StorageError> {

@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 async-trait.workspace = true
+futures.workspace = true
 mcp-lens-core.workspace = true
 sqlx.workspace = true
 

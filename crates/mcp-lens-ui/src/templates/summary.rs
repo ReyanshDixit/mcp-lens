@@ -1,6 +1,6 @@
 use super::layout::{empty, page};
 use crate::{
-    format::{format_latency_ms, format_micro_cents_to_usd, format_timestamp_ms},
+    format::{format_aggregate_micro_cents_to_usd, format_latency_ms, format_timestamp_ms},
     routes::TimeRange,
 };
 use maud::{Html, html};
@@ -34,7 +34,7 @@ fn failure_rate(failures: u64, total: u64) -> String {
 pub(crate) fn render(
     range: TimeRange,
     metrics: &MetricsSummary,
-    tools: &[(String, String, i64)],
+    tools: &[(String, String, i128)],
     legacy: &Summary,
 ) -> Html {
     page(
@@ -52,7 +52,7 @@ pub(crate) fn render(
             } @else {
                 div class="cards" {
                     div class="card" { span { "Total calls" } strong { (metrics.total_calls) } }
-                    div class="card" { span { "Total cost" } strong { (format_micro_cents_to_usd(metrics.total_cost_micro_cents)) } }
+                    div class="card" { span { "Total cost" } strong { (format_aggregate_micro_cents_to_usd(metrics.total_cost_micro_cents)) } }
                     div class="card" { span { "p95 latency" } strong { (format_latency_ms(metrics.p95_latency_ms)) } }
                     div class="card" { span { "Failures (including timeouts)" } strong { (metrics.failure_count) } }
                     div class="card" { span { "Failure rate" } strong { (failure_rate(metrics.failure_count,metrics.total_calls)) } }
@@ -64,7 +64,7 @@ pub(crate) fn render(
                         thead { tr { th { "Server" } th { "Tool" } th class="num" { "Cost (USD)" } } }
                         tbody {
                             @for (server,tool,cost) in tools {
-                                tr { td { (server) } td { (tool) } td class="num" { (format_micro_cents_to_usd(*cost)) } }
+                                tr { td { (server) } td { (tool) } td class="num" { (format_aggregate_micro_cents_to_usd(*cost)) } }
                             }
                         }
                     }

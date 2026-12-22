@@ -7,6 +7,7 @@ pub use costs::{
 pub use spans::{SpanRecord, SqliteSpanExporter};
 
 use async_trait::async_trait;
+use futures::TryStreamExt;
 use mcp_lens_core::{
     MetricsSummary, RequestSpan, SpanStore, StorageError, Summary, cost::CostEvent,
 };
@@ -167,14 +168,18 @@ impl SpanStore for SqliteStore {
     }
 
     async fn summary(&self) -> Result<Summary, StorageError> {
-        let row = sqlx::query!("SELECT COUNT(*) AS \"requests!: i64\", COALESCE(SUM(status >= 400), 0) AS \"http_errors!: i64\", COUNT(cost_microusd) AS \"attributed_requests!: i64\", COALESCE(SUM(cost_microusd), 0) AS \"cost_microusd!: i64\" FROM request_spans")
-            .fetch_one(&self.pool).await.map_err(storage_error)?;
-        Ok(Summary {
-            requests: row.requests,
-            http_errors: row.http_errors,
-            attributed_requests: row.attributed_requests,
-            cost_microusd: row.cost_microusd,
-        })
+        let mut summary = Summary::default();
+        let mut rows =
+            sqlx::query!("SELECT status, cost_microusd FROM request_spans").fetch(&self.pool);
+        while let Some(row) = rows.try_next().await.map_err(storage_error)? {
+            summary.requests += 1;
+            summary.http_errors += i64::from(row.status >= 400);
+            if let Some(cost) = row.cost_microusd {
+                summary.attributed_requests += 1;
+                costs::accumulate_cost(&mut summary.cost_microusd, cost)?;
+            }
+        }
+        Ok(summary)
     }
 
     async fn metrics_summary(
@@ -183,28 +188,37 @@ impl SpanStore for SqliteStore {
         from_ms: i64,
         to_ms: i64,
     ) -> Result<MetricsSummary, StorageError> {
+        let mut tx = self.pool.begin().await.map_err(storage_error)?;
         let row = sqlx::query!(
             "WITH filtered AS (
-                SELECT cost_micro_cents, latency_ms, status FROM cost_events
+                SELECT latency_ms, status FROM cost_events
                 WHERE tenant_id = ? AND timestamp BETWEEN ? AND ?
             ), aggregated AS (
-                SELECT COUNT(*) AS calls, SUM(cost_micro_cents) AS cost,
-                    AVG(latency_ms) AS average_latency,
+                SELECT COUNT(*) AS calls,
                     SUM(status <> 'ok') AS failures, SUM(status = 'timeout') AS timeouts
                 FROM filtered
             )
-            SELECT calls AS \"total_calls!: i64\", COALESCE(cost,0) AS \"total_cost!: i64\",
-                CASE WHEN average_latency IS NULL THEN 0 ELSE COALESCE((
+            SELECT calls AS \"total_calls!: i64\",
+                COALESCE((
                     SELECT latency_ms FROM filtered ORDER BY latency_ms LIMIT 1
-                    OFFSET (SELECT calls * 95 / 100 FROM aggregated)
-                ),0) END AS \"p95!: i64\",
+                    OFFSET (SELECT calls / 100 * 95 + calls % 100 * 95 / 100 FROM aggregated)
+                ),0) AS \"p95!: i64\",
                 COALESCE(failures,0) AS \"failures!: i64\", COALESCE(timeouts,0) AS \"timeouts!: i64\"
             FROM aggregated",
             tenant_id, from_ms, to_ms
-        ).fetch_one(&self.pool).await.map_err(storage_error)?;
+        ).fetch_one(&mut *tx).await.map_err(storage_error)?;
+        let mut total_cost = 0;
+        {
+            let mut costs = sqlx::query!("SELECT cost_micro_cents FROM cost_events WHERE tenant_id = ? AND timestamp BETWEEN ? AND ?", tenant_id, from_ms, to_ms)
+                .fetch(&mut *tx);
+            while let Some(row) = costs.try_next().await.map_err(storage_error)? {
+                costs::accumulate_cost(&mut total_cost, row.cost_micro_cents)?;
+            }
+        }
+        tx.commit().await.map_err(storage_error)?;
         Ok(MetricsSummary {
             total_calls: u64::try_from(row.total_calls).map_err(storage_error)?,
-            total_cost_micro_cents: row.total_cost,
+            total_cost_micro_cents: total_cost,
             p95_latency_ms: u64::try_from(row.p95).map_err(storage_error)?,
             failure_count: u64::try_from(row.failures).map_err(storage_error)?,
             timeout_count: u64::try_from(row.timeouts).map_err(storage_error)?,
