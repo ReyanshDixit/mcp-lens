@@ -23,7 +23,14 @@ Phase 5 implementation; a release is published only by tagging the matching vers
 
 ### Changed
 
+- Breaking configuration validation: downstream server names must be 1-64 ASCII letters, digits, hyphens or underscores, without a leading hyphen. Rename invalid `[[servers]].name` values (or `MCP_LENS_SERVER_NAME`), update corresponding `[[pricing]].server` entries and client endpoint paths. Historical database rows are preserved; no automatic data rename is performed.
 - Consolidated trace and cost event correlation and end-to-end verification.
+
+### Fixed
+
+- Include the routed server name in structured MCP HTTP-completion logs.
+- Attempt bounded downstream probe transport cleanup even when initialization times out.
+- Add regression coverage for rejected routes, multi-server metrics and simultaneous forced shutdown.
 
 ### Security
 

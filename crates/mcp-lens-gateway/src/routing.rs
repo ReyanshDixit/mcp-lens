@@ -133,8 +133,7 @@ impl ServerRoute {
         if self.health.available() {
             return;
         }
-        let result = timeout(*bound, probe_downstream(downstream)).await;
-        let available = matches!(result, Ok(Ok(())));
+        let available = probe_downstream(downstream, *bound).await.is_ok();
         self.health.available.store(available, Ordering::Release);
         if !available {
             tracing::warn!(server_name = %self.health.name, "downstream unavailable during initialization probe");
@@ -152,13 +151,13 @@ impl ServerRoute {
     }
 }
 
-async fn probe_downstream(downstream: &Downstream) -> Result<(), String> {
+async fn probe_downstream(downstream: &Downstream, bound: Duration) -> Result<(), String> {
     match downstream {
         Downstream::Stdio { program, args } => {
             let mut command = Command::new(program);
             command.args(args);
             let transport = TokioChildProcess::new(command).map_err(|e| e.to_string())?;
-            probe_transport(transport).await
+            probe_transport(transport, bound).await
         }
         Downstream::Http { url } => {
             let client = reqwest::Client::builder()
@@ -170,12 +169,15 @@ async fn probe_downstream(downstream: &Downstream) -> Result<(), String> {
                 StreamableHttpClientTransportConfig::with_uri(url.clone())
                     .reinit_on_expired_session(false),
             );
-            probe_transport(transport).await
+            probe_transport(transport, bound).await
         }
     }
 }
 
-async fn probe_transport<T: Transport<RoleClient>>(mut transport: T) -> Result<(), String> {
+async fn probe_transport<T: Transport<RoleClient>>(
+    mut transport: T,
+    bound: Duration,
+) -> Result<(), String> {
     let request = ClientRequest::InitializeRequest(InitializeRequest::new(
         InitializeRequestParams::new(
             ClientCapabilities::default(),
@@ -183,7 +185,7 @@ async fn probe_transport<T: Transport<RoleClient>>(mut transport: T) -> Result<(
         )
         .with_protocol_version(ProtocolVersion::V_2025_11_25),
     ));
-    let result = async {
+    let result = timeout(bound, async {
         transport
             .send(ClientJsonRpcMessage::request(request, RequestId::Number(1)))
             .await
@@ -220,10 +222,10 @@ async fn probe_transport<T: Transport<RoleClient>>(mut transport: T) -> Result<(
                 None => return Err("downstream ended before initialize".to_owned()),
             }
         }
-    }
+    })
     .await;
     let _ = timeout(Duration::from_millis(100), transport.close()).await;
-    result
+    result.map_err(|_| "downstream initialization probe timed out".to_owned())?
 }
 
 #[derive(Clone)]
@@ -307,12 +309,14 @@ impl Registry {
             Ok(response) => response.into_response(),
             Err(error) => match error {},
         };
-        let span = RequestSpan::finished(
-            method,
-            response.status().as_u16(),
-            start.elapsed(),
-            self.rate_microusd,
-        );
+        let span = tracing::info_span!("mcp_route", server_name = %name).in_scope(|| {
+            RequestSpan::finished(
+                method,
+                response.status().as_u16(),
+                start.elapsed(),
+                self.rate_microusd,
+            )
+        });
         if let Err(error) = self.store.record(&span).await {
             tracing::error!(server_name = %name, %error, "failed to persist request span");
         }
@@ -335,4 +339,83 @@ async fn per_server(
     request: Request,
 ) -> Response {
     registry.dispatch(&server, request).await
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+    use std::{
+        future::{Future, pending, ready},
+        sync::atomic::AtomicUsize,
+    };
+
+    struct HangingProbe {
+        close_calls: Arc<AtomicUsize>,
+        hang_on_close: bool,
+    }
+
+    impl Transport<RoleClient> for HangingProbe {
+        type Error = std::io::Error;
+
+        fn send(
+            &mut self,
+            _message: ClientJsonRpcMessage,
+        ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
+            ready(Ok(()))
+        }
+
+        fn receive(&mut self) -> impl Future<Output = Option<ServerJsonRpcMessage>> + Send {
+            pending()
+        }
+
+        async fn close(&mut self) -> Result<(), Self::Error> {
+            self.close_calls.fetch_add(1, Ordering::SeqCst);
+            if self.hang_on_close {
+                pending::<()>().await;
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn initialization_timeout_still_closes_probe_transport() {
+        let bound = Duration::from_millis(73);
+        let close_calls = Arc::new(AtomicUsize::new(0));
+        let start = tokio::time::Instant::now();
+        let result = probe_transport(
+            HangingProbe {
+                close_calls: close_calls.clone(),
+                hang_on_close: false,
+            },
+            bound,
+        )
+        .await;
+        assert_eq!(
+            result.unwrap_err(),
+            "downstream initialization probe timed out"
+        );
+        assert_eq!(close_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(start.elapsed(), bound);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn initialization_timeout_has_bounded_close_cleanup() {
+        let bound = Duration::from_millis(73);
+        let close_calls = Arc::new(AtomicUsize::new(0));
+        let start = tokio::time::Instant::now();
+        let result = probe_transport(
+            HangingProbe {
+                close_calls: close_calls.clone(),
+                hang_on_close: true,
+            },
+            bound,
+        )
+        .await;
+        assert_eq!(
+            result.unwrap_err(),
+            "downstream initialization probe timed out"
+        );
+        assert_eq!(close_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(start.elapsed(), bound + Duration::from_millis(100));
+    }
 }
