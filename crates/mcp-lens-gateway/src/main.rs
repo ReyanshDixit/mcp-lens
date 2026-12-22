@@ -6,14 +6,24 @@ use axum::{
     response::{Html, Response},
     routing::get,
 };
-use mcp_lens_core::{RequestSpan, SpanStore, compute_cost_microusd};
+use mcp_lens_core::{
+    RequestSpan, SpanStore, compute_cost_microusd,
+    protocol::{BrokerConfig, Downstream},
+};
 use mcp_lens_storage_sqlite::SqliteStore;
-use std::{sync::Arc, time::Instant};
+use opentelemetry::trace::TracerProvider;
+use opentelemetry_otlp::{Protocol, WithExportConfig};
+use opentelemetry_sdk::trace::SdkTracerProvider;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone)]
 struct GatewayState {
     store: Arc<SqliteStore>,
     rate_microusd: Option<i64>,
+    broker: BrokerConfig,
 }
 
 async fn local_host(request: Request, next: Next) -> Response {
@@ -51,7 +61,7 @@ async fn observe(State(state): State<GatewayState>, request: Request, next: Next
 }
 
 fn build_app(state: GatewayState) -> Router {
-    let service = mcp_lens_core::protocol::streamable_http();
+    let service = mcp_lens_core::protocol::streamable_http(state.broker.clone());
     let mcp = Router::new()
         .route_service("/mcp", service)
         .route_layer(middleware::from_fn_with_state(state.clone(), observe));
@@ -72,9 +82,45 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => return Err(error.into()),
     };
+    let downstream = match (
+        std::env::var("MCP_LENS_DOWNSTREAM_HTTP").ok(),
+        std::env::var("MCP_LENS_DOWNSTREAM_COMMAND").ok(),
+    ) {
+        (Some(url), None) => Downstream::Http { url },
+        (None, Some(program)) => Downstream::Stdio {
+            program,
+            args: serde_json::from_str(
+                &std::env::var("MCP_LENS_DOWNSTREAM_ARGS").unwrap_or_else(|_| "[]".to_owned()),
+            )?,
+        },
+        _ => {
+            return Err(
+                "Set exactly one of MCP_LENS_DOWNSTREAM_HTTP or MCP_LENS_DOWNSTREAM_COMMAND".into(),
+            );
+        }
+    };
+    let timeout_ms: u64 = std::env::var("MCP_LENS_TIMEOUT_MS")
+        .unwrap_or_else(|_| "30000".to_owned())
+        .parse()?;
+    if timeout_ms == 0 {
+        return Err("MCP_LENS_TIMEOUT_MS must be positive".into());
+    }
+    let exporter = opentelemetry_otlp::SpanExporter::builder()
+        .with_http()
+        .with_protocol(Protocol::HttpBinary)
+        .build()?;
+    let provider = SdkTracerProvider::builder()
+        .with_sampler(opentelemetry_sdk::trace::Sampler::AlwaysOn)
+        .with_batch_exporter(exporter)
+        .build();
     let state = GatewayState {
         store: Arc::new(SqliteStore::open(path).await?),
         rate_microusd,
+        broker: BrokerConfig {
+            downstream,
+            timeout: Duration::from_millis(timeout_ms),
+            tracer: provider.tracer("mcp-lens"),
+        },
     };
     let app = build_app(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
@@ -86,64 +132,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
         })
         .await?;
+    tokio::task::spawn_blocking(move || provider.shutdown()).await??;
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::{
-        body::{Body, to_bytes},
-        http::Request,
-    };
-    use tower::ServiceExt;
-
-    #[tokio::test]
-    async fn mcp_initialization_records_cost_and_rejects_untrusted_hosts() {
-        let store = Arc::new(SqliteStore::open(":memory:").await.unwrap());
-        let app = build_app(GatewayState {
-            store: store.clone(),
-            rate_microusd: Some(125),
-        });
-        let response = app.clone().oneshot(Request::builder()
-            .method("POST")
-            .uri("/mcp")
-            .header("host", "127.0.0.1:8080")
-            .header("accept", "application/json, text/event-stream")
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#))
-            .unwrap()).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        assert!(response.headers().contains_key("mcp-session-id"));
-        let body = to_bytes(response.into_body(), 65536).await.unwrap();
-        let body = std::str::from_utf8(&body).unwrap();
-        assert!(body.contains("mcp-lens"));
-        assert_eq!(store.summary().await.unwrap().cost_microusd, 125);
-
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/")
-                    .header("host", "untrusted.example:8080")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/")
-                    .header("host", "127.0.0.1:8080")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), 65536).await.unwrap();
-        assert!(std::str::from_utf8(&body).unwrap().contains("<dd>125</dd>"));
-    }
-}
+mod tests;

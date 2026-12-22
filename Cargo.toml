@@ -17,10 +17,18 @@ repository = "https://github.com/ReyanshDixit/mcp-lens"
 [workspace.dependencies]
 axum = "0.8"
 maud = "0.27"
-rmcp = { version = "3.16", features = ["server", "transport-streamable-http-server"] }
+rmcp = { version = "3.16", features = ["server", "client", "transport-io", "transport-child-process", "transport-streamable-http-server", "transport-streamable-http-client-reqwest"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "process", "sync", "time", "io-util"] }
 async-trait = "0.1"
+futures = "0.3"
+http = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
+serde_json = "1"
+sse-stream = "0.2"
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-rustls", "reqwest-blocking-client"] }
 thiserror = "2"
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"

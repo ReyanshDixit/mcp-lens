@@ -14,3 +14,14 @@ async-trait.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 rmcp.workspace = true
+tokio.workspace = true
+futures.workspace = true
+http.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+sse-stream.workspace = true
+opentelemetry.workspace = true
+opentelemetry_sdk.workspace = true
+
+[dev-dependencies]
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
