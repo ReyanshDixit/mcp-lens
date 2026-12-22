@@ -4,7 +4,7 @@ use axum::{
     http::{StatusCode, header},
     response::{Html, IntoResponse, Response},
 };
-use maud::Markup;
+use maud::Html as MaudHtml;
 use mcp_lens_core::{SpanStore, StorageError, cost::CallStatus};
 use mcp_lens_storage_sqlite::{CostEventFilter, CostEventSelection, epoch_millis};
 use serde::Deserialize;
@@ -46,7 +46,7 @@ impl IntoResponse for UiError {
     }
 }
 
-fn render(code: StatusCode, markup: Markup) -> Response {
+fn render(code: StatusCode, markup: MaudHtml) -> Response {
     (
         code,
         [

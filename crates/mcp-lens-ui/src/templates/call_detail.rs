@@ -3,7 +3,7 @@ use crate::format::{
     call_status, format_latency_ms, format_micro_cents_to_usd, format_status, format_timestamp_ms,
     pretty_json,
 };
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use mcp_lens_core::{cost::CostEvent, pricing::CostSource};
 use mcp_lens_storage_sqlite::SpanRecord;
 use std::collections::{HashMap, HashSet};
@@ -34,7 +34,7 @@ fn traverse(
     }
 }
 
-fn hierarchy(spans: &[SpanRecord]) -> Markup {
+fn hierarchy(spans: &[SpanRecord]) -> Html {
     if spans.is_empty() {
         return empty("No spans recorded for this trace yet");
     }
@@ -88,7 +88,7 @@ fn hierarchy(spans: &[SpanRecord]) -> Markup {
     }
 }
 
-pub(crate) fn not_found() -> Markup {
+pub(crate) fn not_found() -> Html {
     page(
         "Call not found",
         html! { h1 { "Call not found" } p { "This call does not exist or is no longer retained." } a href="/calls" { "Back to calls" } },
@@ -101,7 +101,7 @@ fn trace_url(trace: &str) -> String {
     format!("/calls?{}", query.finish())
 }
 
-pub(crate) fn render(event: &CostEvent, spans: &[SpanRecord], trace_link: bool) -> Markup {
+pub(crate) fn render(event: &CostEvent, spans: &[SpanRecord], trace_link: bool) -> Html {
     let pricing = event
         .pricing_model
         .as_ref()
@@ -134,7 +134,7 @@ pub(crate) fn render(event: &CostEvent, spans: &[SpanRecord], trace_link: bool) 
                     dt { "Cost (micro-cents)" } dd { (event.cost_micro_cents) }
                     dt { "Cost (USD)" } dd { (format_micro_cents_to_usd(event.cost_micro_cents)) }
                     dt { "Latency" } dd { (format_latency_ms(event.latency_ms)) " (" (event.latency_ms) " ms)" }
-                    dt { "Status" } dd { (PreEscaped(format_status(call_status(event.status)))) }
+                    dt { "Status" } dd { (Html::from_already_escaped_const(format_status(call_status(event.status)))) }
                 }
             }
             h2 { "Trace hierarchy" }

@@ -3,10 +3,10 @@ use crate::{
     format::{format_latency_ms, format_micro_cents_to_usd, format_timestamp_ms},
     routes::TimeRange,
 };
-use maud::{Markup, html};
+use maud::{Html, html};
 use mcp_lens_core::{MetricsSummary, Summary};
 
-pub(crate) fn range_indicator(range: TimeRange) -> Markup {
+pub(crate) fn range_indicator(range: TimeRange) -> Html {
     html! {
         p class="muted" {
             @if range.default { "Last 24 hours: " }
@@ -15,7 +15,7 @@ pub(crate) fn range_indicator(range: TimeRange) -> Markup {
     }
 }
 
-pub(crate) fn range_fields(range: TimeRange) -> Markup {
+pub(crate) fn range_fields(range: TimeRange) -> Html {
     html! {
         label { "From (epoch ms)" input type="number" name="from" value=(range.from); }
         label { "To (epoch ms)" input type="number" name="to" value=(range.to); }
@@ -36,7 +36,7 @@ pub(crate) fn render(
     metrics: &MetricsSummary,
     tools: &[(String, String, i64)],
     legacy: &Summary,
-) -> Markup {
+) -> Html {
     page(
         "Summary",
         html! {

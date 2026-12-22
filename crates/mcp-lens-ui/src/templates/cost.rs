@@ -3,10 +3,10 @@ use super::{
     summary::{range_fields, range_indicator},
 };
 use crate::{format::format_micro_cents_to_usd, routes::TimeRange};
-use maud::{Markup, html};
+use maud::{Html, html};
 use std::collections::BTreeSet;
 
-fn table(title: &str, label: &str, rows: &[(String, i64)], total: i64) -> Markup {
+fn table(title: &str, label: &str, rows: &[(String, i64)], total: i64) -> Html {
     html! {
         h2 { (title) }
         @if rows.is_empty() {
@@ -34,7 +34,7 @@ pub(crate) fn render(
     selected: Option<&str>,
     breakdowns: [&[(String, i64)]; 3],
     totals: [i64; 3],
-) -> Markup {
+) -> Html {
     page(
         "Cost",
         html! {

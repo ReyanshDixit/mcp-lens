@@ -3,7 +3,7 @@ mod routes;
 mod templates;
 
 use axum::{Router, routing::get};
-use maud::{Markup, html};
+use maud::{Html, html};
 use mcp_lens_core::Summary;
 use mcp_lens_storage_sqlite::SqliteStore;
 use std::sync::Arc;
@@ -23,7 +23,7 @@ pub fn router(state: UiState) -> Router {
         .with_state(state)
 }
 
-fn dashboard(summary: &Summary) -> Markup {
+fn dashboard(summary: &Summary) -> Html {
     html! {
         details {
             summary { "Legacy HTTP request summary (all time)" }
