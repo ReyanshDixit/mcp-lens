@@ -308,3 +308,78 @@ async fn force_cancellation_returns_error_and_records_cost() {
     assert_eq!(operations.inflight(), 0);
     task.abort();
 }
+
+#[tokio::test]
+async fn metrics_response_disallows_caching() {
+    let provider = SdkTracerProvider::builder().build();
+    let app = build_operational_app(
+        state(8080, fixture(), &provider).await,
+        price(Arc::new(InMemoryCostSink::default())),
+        Operations::default(),
+    );
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .header("host", "localhost:8080")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[axum::http::header::CACHE_CONTROL],
+        "no-store"
+    );
+    assert_eq!(
+        response.headers()[axum::http::header::CONTENT_TYPE],
+        "text/plain; version=0.0.4; charset=utf-8"
+    );
+}
+
+#[tokio::test]
+async fn configured_nonloopback_host_initializes_mcp_session() {
+    let provider = SdkTracerProvider::builder().build();
+    let mut gateway = state(8080, fixture(), &provider).await;
+    gateway.http.allowed_hosts = vec!["proxy.example".into(), "fixed.example:443".into()];
+    let app = build_operational_app(
+        gateway,
+        price(Arc::new(InMemoryCostSink::default())),
+        Operations::default(),
+    );
+    let payload = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"host-test","version":"1"}}});
+    for host in ["PROXY.EXAMPLE:8443", "FIXED.EXAMPLE:443"] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("host", host)
+                    .header("accept", "application/json, text/event-stream")
+                    .header("content-type", "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            response.status().is_success(),
+            "{host}: {}",
+            response.status()
+        );
+        assert!(response.headers().contains_key("mcp-session-id"));
+        let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        let result: Value = serde_json::from_str(text)
+            .ok()
+            .or_else(|| {
+                text.lines()
+                    .filter_map(|line| line.strip_prefix("data: "))
+                    .find_map(|line| serde_json::from_str(line).ok())
+            })
+            .unwrap();
+        assert!(result.get("result").is_some(), "{host}: {result}");
+    }
+}

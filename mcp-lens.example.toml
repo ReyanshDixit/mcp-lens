@@ -1,13 +1,14 @@
 # Copy to mcp-lens.toml and adjust the command, arguments, URLs, and prices.
 # File selection: --config <path> > MCP_LENS_CONFIG > ./mcp-lens.toml.
 # Values: environment variables > this file > compiled defaults.
-# The legacy downstream environment variables select the active server instead of TOML.
+# Legacy downstream environment variables support one server only; multiple TOML entries require TOML-only routing.
 # Registry and pricing entries are additive: omitted database rows are preserved.
 
 [listener]
 host = "127.0.0.1" # MCP_LENS_HOST; legacy MCP_LENS_BIND_ADDR, or 0.0.0.0 behind authenticated ingress
 port = 8080 # MCP_LENS_PORT
 mcp_path = "/mcp" # MCP_LENS_PATH; cannot overlap dashboard or health/metrics routes
+allowed_hosts = [] # MCP_LENS_ALLOWED_HOSTS (comma-separated); add explicitly trusted proxy Host authorities
 
 [storage]
 db_path = "./mcp-lens.db" # MCP_LENS_DB_PATH; legacy MCP_LENS_DATABASE; :memory: for tests
@@ -28,20 +29,20 @@ grace_ms = 30000 # MCP_LENS_SHUTDOWN_GRACE_MS; positive
 [timeout]
 downstream_ms = 30000 # MCP_LENS_TIMEOUT_MS; positive
 
-# Only one downstream can be active on the existing transparent broker.
+# Each enabled server has its own /mcp/<name> endpoint; bare /mcp works with exactly one enabled server.
 # This local fixture runs from a source checkout; replace it for production.
 [[servers]]
 name = "local-tools" # Unique registry and cost label
 transport = "stdio" # Spawn the configured child process
 command = "python3" # Executable on PATH (or an absolute path)
 args = ["crates/mcp-lens-gateway/tests/fixtures/cost_stdio.py"] # Optional child arguments
-enabled = true # Select this downstream for the gateway
+enabled = true # Enable /mcp/local-tools and the bare alias when sole enabled server
 
 [[servers]]
 name = "remote-tools" # Separate registered downstream
 transport = "http" # Streamable HTTP client transport
 url = "http://127.0.0.1:9000/mcp" # Absolute MCP endpoint
-enabled = false # Set true and disable local-tools to select this server.
+enabled = false # Set true to serve /mcp/remote-tools alongside /mcp/local-tools.
 
 # USD micro-cents: 100,000,000 per USD.
 [[pricing]]

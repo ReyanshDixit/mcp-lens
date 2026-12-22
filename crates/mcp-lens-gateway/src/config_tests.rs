@@ -107,10 +107,6 @@ fn validation_names_invalid_fields() {
             "servers.name",
         ),
         (
-            "[[servers]]\nname='a'\ntransport='stdio'\ncommand='python'\n[[servers]]\nname='b'\ntransport='http'\nurl='http://localhost'",
-            "servers.enabled",
-        ),
-        (
             "[[pricing]]\nserver='s'\nmodel='fixed'\ncost_micro_cents=-1",
             "cost_micro_cents",
         ),
@@ -213,7 +209,10 @@ fn loading_flow_and_cli_precedence() {
 fn environment_scalar_overrides_and_legacy_aliases() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
-    std::fs::write(&path, EXAMPLE).unwrap();
+    // Phase 7 prohibits legacy transport overrides when TOML lists multiple servers.
+    let single = EXAMPLE.split("[[servers]]").next().unwrap().to_owned()
+        + "\n[[servers]]\nname='local-tools'\ntransport='stdio'\ncommand='python3'\n";
+    std::fs::write(&path, single).unwrap();
     let env = [
         ("MCP_LENS_HOST", "0.0.0.0"),
         ("MCP_LENS_BIND_ADDR", "127.0.0.1"),
@@ -264,7 +263,7 @@ fn environment_scalar_overrides_and_legacy_aliases() {
     assert_eq!(config.timeout.downstream_ms, 6);
     assert_eq!(config.active_server().unwrap().name, "legacy");
     assert_eq!(config.observability.http_rate_microusd, Some(7));
-    assert_eq!(config.servers.len(), 2);
+    assert_eq!(config.servers.len(), 1);
 }
 
 #[tokio::test]
@@ -388,5 +387,136 @@ async fn registry_and_pricing_upsert_preserve_existing_rows_and_default_id() {
             .unwrap_err()
             .to_string()
             .contains("pricing.server")
+    );
+}
+
+#[tokio::test]
+async fn configured_allowed_hosts_extend_loopback_host_middleware() {
+    use axum::{
+        Router,
+        body::Body,
+        http::{Request, StatusCode},
+        middleware,
+        routing::get,
+    };
+    use tower::ServiceExt;
+
+    let config = parse("[listener]\nallowed_hosts=['Proxy.Example', 'fixed.example:443']");
+    let http = config.http().unwrap();
+    let app = Router::new()
+        .route("/", get(|| async { StatusCode::OK }))
+        .layer(middleware::from_fn_with_state(http, super::local_host));
+    for (host, expected) in [
+        ("127.0.0.1:8080", StatusCode::OK),
+        ("LOCALHOST:8080", StatusCode::OK),
+        ("proxy.example", StatusCode::OK),
+        ("PROXY.EXAMPLE:9443", StatusCode::OK),
+        ("FIXED.EXAMPLE:443", StatusCode::OK),
+        ("fixed.example", StatusCode::FORBIDDEN),
+        ("fixed.example:9443", StatusCode::FORBIDDEN),
+        ("127.0.0.1:9999", StatusCode::FORBIDDEN),
+        ("proxy.example.evil", StatusCode::FORBIDDEN),
+        ("proxy.example:notaport", StatusCode::FORBIDDEN),
+        ("evil@proxy.example", StatusCode::FORBIDDEN),
+        ("evil.example", StatusCode::FORBIDDEN),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header("host", host)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected, "{host}");
+    }
+    let default = Config::default().http().unwrap();
+    assert!(!default.allows_host("proxy.example"));
+    assert!(default.allows_host("localhost:8080"));
+}
+
+#[test]
+fn allowed_hosts_environment_override_and_validation() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("gateway.toml");
+    std::fs::write(&path, "[listener]\nallowed_hosts=['configured.example']").unwrap();
+    let config = Config::load_with(Some(path.clone()), Path::new("unused"), |_| Ok(None)).unwrap();
+    assert_eq!(config.listener.allowed_hosts, ["configured.example"]);
+    let config = Config::load_with(Some(path.clone()), Path::new("unused"), |key| {
+        Ok((key == "MCP_LENS_ALLOWED_HOSTS").then(|| " env.example , other.example:443 ".into()))
+    })
+    .unwrap();
+    assert_eq!(
+        config.listener.allowed_hosts,
+        ["env.example", "other.example:443"]
+    );
+    let config = Config::load_with(Some(path), Path::new("unused"), |key| {
+        Ok((key == "MCP_LENS_ALLOWED_HOSTS").then(String::new))
+    })
+    .unwrap();
+    assert!(config.listener.allowed_hosts.is_empty());
+    for host in [
+        "",
+        "*",
+        "http://proxy.example",
+        "user@proxy.example",
+        "proxy.example:notaport",
+        "proxy.example:65536",
+    ] {
+        let config = parse(&format!("[listener]\nallowed_hosts=['{host}']"));
+        assert!(
+            config
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("listener.allowed_hosts"),
+            "{host}"
+        );
+    }
+}
+
+#[test]
+fn multiple_enabled_servers_are_accepted_and_legacy_multi_config_is_rejected() {
+    // Phase 7 replaces Phase 6's multiple-enabled rejection with path-based routing.
+    let multiple = "[[servers]]\nname='a'\ntransport='stdio'\ncommand='python'\n[[servers]]\nname='b'\ntransport='http'\nurl='http://localhost'";
+    let config = parse(multiple);
+    config.validate().unwrap();
+    assert_eq!(
+        config
+            .runtime_servers()
+            .unwrap()
+            .iter()
+            .filter(|s| s.enabled)
+            .count(),
+        2
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, multiple).unwrap();
+    let error = Config::load_with(Some(path), Path::new("unused"), |key| {
+        Ok((key == "MCP_LENS_DOWNSTREAM_COMMAND").then(|| "python3".to_owned()))
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("multi-server requires TOML"));
+    let empty = Config::default();
+    assert!(
+        empty
+            .runtime_servers()
+            .unwrap_err()
+            .to_string()
+            .contains("no enabled server")
+    );
+    let disabled =
+        parse("[[servers]]\nname='a'\ntransport='stdio'\ncommand='python'\nenabled=false");
+    assert!(
+        disabled
+            .runtime_servers()
+            .unwrap_err()
+            .to_string()
+            .contains("no enabled server")
     );
 }

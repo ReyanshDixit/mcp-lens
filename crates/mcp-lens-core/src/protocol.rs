@@ -1,5 +1,5 @@
 use crate::cost::CostAttributor;
-use crate::operations::Operations;
+use crate::operations::{ConnectionGuard, Operations};
 use crate::{http_transport::TraceHttpClient, trace_context::ToolSpan};
 use futures::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use opentelemetry_sdk::trace::SdkTracer;
@@ -57,12 +57,12 @@ fn transport_error() -> ErrorData {
     ErrorData::new(ErrorCode(-32000), "Downstream transport unavailable", None)
 }
 
-fn service_error(error: ServiceError) -> ErrorData {
+fn service_error(error: ServiceError, server_name: &str) -> ErrorData {
     match error {
         ServiceError::McpError(error) => error,
         ServiceError::Timeout { .. } => timeout_error(),
         other => {
-            tracing::warn!(%other, "MCP transport failure");
+            tracing::warn!(%server_name, %other, "MCP transport failure");
             transport_error()
         }
     }
@@ -92,16 +92,29 @@ impl Drop for DownstreamSession {
 }
 
 impl DownstreamSession {
-    fn open(config: &BrokerConfig, peer: Peer<RoleServer>) -> Result<Self, ErrorData> {
+    fn open(
+        config: &BrokerConfig,
+        peer: Peer<RoleServer>,
+        operations: &Operations,
+        server_name: &str,
+    ) -> Result<Self, ErrorData> {
+        let connection = operations.enter_connection().ok_or_else(transport_error)?;
+        let server_name: Arc<str> = Arc::from(server_name);
         match &config.downstream {
             Downstream::Stdio { program, args } => {
                 let mut command = Command::new(program);
                 command.args(args);
                 let transport = TokioChildProcess::new(command).map_err(|error| {
-                    tracing::warn!(%error, "failed to spawn downstream");
+                    tracing::warn!(%server_name, %error, "failed to spawn downstream");
                     transport_error()
                 })?;
-                Ok(Self::spawn(transport, peer, config.timeout))
+                Ok(Self::spawn(
+                    transport,
+                    peer,
+                    config.timeout,
+                    connection,
+                    server_name,
+                ))
             }
             Downstream::Http { url } => {
                 let client = reqwest::Client::builder()
@@ -113,7 +126,13 @@ impl DownstreamSession {
                     StreamableHttpClientTransportConfig::with_uri(url.clone())
                         .reinit_on_expired_session(false),
                 );
-                Ok(Self::spawn(transport, peer, config.timeout))
+                Ok(Self::spawn(
+                    transport,
+                    peer,
+                    config.timeout,
+                    connection,
+                    server_name,
+                ))
             }
         }
     }
@@ -122,10 +141,13 @@ impl DownstreamSession {
         mut transport: T,
         upstream: Peer<RoleServer>,
         bound: Duration,
+        connection: ConnectionGuard,
+        server_name: Arc<str>,
     ) -> Self {
         let (sender, mut receiver) = mpsc::channel(64);
         let reply_sender = sender.clone();
         let (shutdown, mut closed) = oneshot::channel();
+        let actor_span = tracing::info_span!("mcp_downstream_session", %server_name);
         tokio::spawn(async move {
             let mut pending = HashMap::<RequestId, (RequestId, oneshot::Sender<Reply>)>::new();
             let mut writes = FuturesUnordered::<BoxFuture<'static, SendReply>>::new();
@@ -133,6 +155,7 @@ impl DownstreamSession {
             loop {
                 tokio::select! {
                     _ = &mut closed => break,
+                    _ = connection.closing() => break,
                     command = receiver.recv() => {
                         let Some(command) = command else { break; };
                         let (id, message) = match command {
@@ -153,10 +176,11 @@ impl DownstreamSession {
                             },
                         };
                         let send = transport.send(message);
+                        let server_name = server_name.clone();
                         writes.push(Box::pin(async move {
                             let result = match timeout(bound, send).await {
                                 Ok(Ok(())) => Ok(()),
-                                Ok(Err(error)) => { tracing::warn!(%error, "downstream send failed"); Err(transport_error()) },
+                                Ok(Err(error)) => { tracing::warn!(%server_name, %error, "downstream send failed"); Err(transport_error()) },
                                 Err(_) => Err(timeout_error()),
                             };
                             (id, result)
@@ -182,10 +206,11 @@ impl DownstreamSession {
                             Some(ServerJsonRpcMessage::Request(request)) => {
                                 let peer = upstream.clone();
                                 let sender = reply_sender.clone();
+                                let server_name = server_name.clone();
                                 tokio::spawn(async move {
                                     let response = match timeout(bound, peer.send_request(request.request)).await {
                                         Ok(Ok(result)) => ClientJsonRpcMessage::response(result, request.id),
-                                        Ok(Err(error)) => ClientJsonRpcMessage::error(service_error(error), Some(request.id)),
+                                        Ok(Err(error)) => ClientJsonRpcMessage::error(service_error(error, &server_name), Some(request.id)),
                                         Err(_) => ClientJsonRpcMessage::error(timeout_error(), Some(request.id)),
                                     };
                                     let _ = timeout(bound, sender.send(BrokerCommand::Wire(response))).await;
@@ -212,8 +237,12 @@ impl DownstreamSession {
                 let _ = reply.send(Err(transport_error()));
             }
             drop(writes);
-            let _ = timeout(bound, transport.close()).await;
-        });
+            if !matches!(timeout(bound, transport.close()).await, Ok(Ok(()))) {
+                tracing::warn!(%server_name, "downstream transport did not close cleanly");
+            }
+            drop(transport);
+            drop(connection);
+        }.instrument(actor_span));
         Self {
             sender,
             shutdown: Some(shutdown),
@@ -264,6 +293,7 @@ impl LensServer {
         mut request: ClientRequest,
         context: RequestContext<RoleServer>,
     ) -> Reply {
+        let server_name = self.cost.server_name();
         let _inflight = if matches!(&request, ClientRequest::CallToolRequest(_)) {
             Some(self.operations.enter().ok_or_else(|| {
                 ErrorData::new(ErrorCode(-32003), "Gateway is shutting down", None)
@@ -298,21 +328,22 @@ impl LensServer {
                 session,
                 &version,
                 &call.params.name,
+                server_name,
             ))
         } else {
             None
         };
         let log_span = if let (Some(span), Some(call)) = (&mut trace, &mut cost_call) {
             let (trace_id, span_id) = span.correlate(call.id());
-            let log = tracing::info_span!("mcp_tool_call", %trace_id, %span_id, tool_call_id = %call.id());
+            let log = tracing::info_span!("mcp_tool_call", %server_name, %trace_id, %span_id, tool_call_id = %call.id());
             call.correlate(trace_id, span_id);
             log
         } else {
-            tracing::Span::none()
+            tracing::info_span!("mcp_forward", %server_name, method = %request.method())
         };
         *request.get_meta_mut() = meta;
         let result = async { if matches!(request, ClientRequest::InitializeRequest(_)) {
-            match DownstreamSession::open(&self.config, context.peer.clone()) {
+            match DownstreamSession::open(&self.config, context.peer.clone(), &self.operations, server_name) {
                 Ok(session) => match session.call(request, context.id.clone()).await {
                     Ok(result @ ServerResult::InitializeResult(_)) => {
                         if let ServerResult::InitializeResult(info) = &result {

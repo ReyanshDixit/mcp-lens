@@ -254,6 +254,10 @@ impl CostAttributor {
         }
     }
 
+    pub fn server_name(&self) -> &str {
+        &self.server_name
+    }
+
     pub fn with_sink_deadline(mut self, deadline: Duration) -> Self {
         self.sink_deadline = deadline;
         self

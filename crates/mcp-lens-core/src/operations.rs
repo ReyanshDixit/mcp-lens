@@ -18,6 +18,12 @@ struct Admission {
     active: usize,
 }
 
+#[derive(Clone, Copy)]
+struct Connections {
+    closing: bool,
+    active: usize,
+}
+
 #[derive(Default)]
 struct Series {
     count: [u128; 3],
@@ -29,6 +35,7 @@ struct Series {
 struct Inner {
     admission: watch::Sender<Admission>,
     forced: watch::Sender<bool>,
+    connections: watch::Sender<Connections>,
     cancelled_count: AtomicUsize,
     series: Mutex<BTreeMap<(String, String), Series>>,
 }
@@ -45,6 +52,11 @@ impl Default for Operations {
             })
             .0,
             forced: watch::channel(false).0,
+            connections: watch::channel(Connections {
+                closing: false,
+                active: 0,
+            })
+            .0,
             cancelled_count: AtomicUsize::new(0),
             series: Mutex::new(BTreeMap::new()),
         }))
@@ -59,7 +71,48 @@ impl Drop for InflightCall {
     }
 }
 
+pub(crate) struct ConnectionGuard(Operations);
+
+impl ConnectionGuard {
+    pub(crate) async fn closing(&self) {
+        let mut connections = self.0.0.connections.subscribe();
+        let _ = connections.wait_for(|state| state.closing).await;
+    }
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.0.0.connections.send_modify(|state| state.active -= 1);
+    }
+}
+
 impl Operations {
+    pub(crate) fn enter_connection(&self) -> Option<ConnectionGuard> {
+        self.0
+            .connections
+            .send_if_modified(|state| {
+                if state.closing {
+                    return false;
+                }
+                state.active += 1;
+                true
+            })
+            .then(|| ConnectionGuard(self.clone()))
+    }
+
+    pub fn connections(&self) -> usize {
+        self.0.connections.borrow().active
+    }
+
+    pub fn close_connections(&self) {
+        self.0.connections.send_modify(|state| state.closing = true);
+    }
+
+    pub async fn wait_connections_closed(&self) {
+        let mut connections = self.0.connections.subscribe();
+        let _ = connections.wait_for(|state| state.active == 0).await;
+    }
+
     pub fn enter(&self) -> Option<InflightCall> {
         self.0
             .admission
@@ -114,7 +167,7 @@ impl Operations {
 
     pub(crate) fn record(&self, event: &CostEvent) {
         let Ok(mut series) = self.0.series.lock() else {
-            tracing::warn!("metrics series lock unavailable");
+            tracing::warn!(server_name = %event.server_name, "metrics series lock unavailable");
             return;
         };
         let key = (event.server_name.clone(), event.tool_name.clone());
@@ -208,4 +261,28 @@ fn escape(value: &str) -> String {
 
 fn seconds(ms: u128) -> String {
     format!("{}.{:03}", ms / 1000, ms % 1000)
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn closing_tracks_all_connections_and_prevents_new_ones() {
+        let operations = Operations::default();
+        let first = operations.enter_connection().unwrap();
+        let second = operations.enter_connection().unwrap();
+        assert_eq!(operations.connections(), 2);
+        operations.close_connections();
+        assert!(operations.enter_connection().is_none());
+        first.closing().await;
+        second.closing().await;
+        drop(first);
+        assert_eq!(operations.connections(), 1);
+        let mut closed = Box::pin(operations.wait_connections_closed());
+        assert!(futures::poll!(&mut closed).is_pending());
+        drop(second);
+        closed.await;
+        assert_eq!(operations.connections(), 0);
+    }
 }

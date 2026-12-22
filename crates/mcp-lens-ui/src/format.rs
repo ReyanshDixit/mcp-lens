@@ -6,7 +6,7 @@ pub(crate) fn format_micro_cents_to_usd(micro_cents: i64) -> String {
         return "$0.0000".into();
     }
     let amount = i128::from(micro_cents);
-    let (places, divisor, scale) = if amount < 100_000_000 {
+    let (places, divisor, scale) = if (amount + 5_000) / 10_000 < 10_000 {
         (4, 10_000, 10_000)
     } else {
         (2, 1_000_000, 100)
@@ -74,6 +74,14 @@ mod tests {
         assert_eq!(format_micro_cents_to_usd(123_456_000_000), "$1,234.56");
         assert_eq!(format_micro_cents_to_usd(5000), "$0.0001");
         assert_eq!(format_micro_cents_to_usd(i64::MAX), "$92,233,720,368.55");
+    }
+
+    #[test]
+    fn usd_switches_precision_when_rounding_crosses_one_dollar() {
+        assert_eq!(format_micro_cents_to_usd(99_994_999), "$0.9999");
+        assert_eq!(format_micro_cents_to_usd(99_995_000), "$1.00");
+        assert_eq!(format_micro_cents_to_usd(99_999_999), "$1.00");
+        assert_eq!(format_micro_cents_to_usd(100_000_000), "$1.00");
     }
 
     #[test]

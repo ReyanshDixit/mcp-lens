@@ -13,16 +13,19 @@ pub fn parse_traceparent(value: &str) -> Option<SpanContext> {
     let mut parts = value.split('-');
     let (version, trace, span, flags) =
         (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-    if version != "00"
-        || parts.next().is_some()
+    if version.len() != 2
         || trace.len() != 32
         || span.len() != 16
         || flags.len() != 2
-        || ![trace, span, flags].iter().all(|part| {
+        || ![version, trace, span, flags].iter().all(|part| {
             part.bytes()
                 .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
         })
     {
+        return None;
+    }
+    let version = u8::from_str_radix(version, 16).ok()?;
+    if version == 0xff || (version == 0 && parts.next().is_some()) {
         return None;
     }
     let trace_id = TraceId::from_hex(trace).ok()?;
@@ -52,16 +55,38 @@ impl ToolSpan {
         session: &str,
         protocol: &str,
         tool: &str,
+        server_name: &str,
     ) -> Self {
-        Self::start_at(tracer, meta, session, protocol, tool, SystemTime::now())
+        Self::start_at_for_server(
+            tracer,
+            meta,
+            session,
+            protocol,
+            tool,
+            server_name,
+            SystemTime::now(),
+        )
     }
 
+    #[cfg(test)]
     fn start_at(
         tracer: &SdkTracer,
         meta: &mut RequestMetaObject,
         session: &str,
         protocol: &str,
         tool: &str,
+        start: SystemTime,
+    ) -> Self {
+        Self::start_at_for_server(tracer, meta, session, protocol, tool, "fixture", start)
+    }
+
+    fn start_at_for_server(
+        tracer: &SdkTracer,
+        meta: &mut RequestMetaObject,
+        session: &str,
+        protocol: &str,
+        tool: &str,
+        server_name: &str,
         start: SystemTime,
     ) -> Self {
         let mut parent = Context::new();
@@ -80,7 +105,9 @@ impl ToolSpan {
                         state,
                     ));
                 }
-                None => tracing::warn!("invalid MCP traceparent; starting a root span"),
+                None => {
+                    tracing::warn!(%server_name, "invalid MCP traceparent; starting a root span")
+                }
             }
         }
         let span = tracer
@@ -92,6 +119,7 @@ impl ToolSpan {
                 KeyValue::new("mcp.session.id", session.to_owned()),
                 KeyValue::new("mcp.protocol.version", protocol.to_owned()),
                 KeyValue::new("mcp.tool.name", tool.to_owned()),
+                KeyValue::new("server.name", server_name.to_owned()),
             ])
             .start_with_context(tracer, &parent);
         let context = span.span_context();
@@ -112,7 +140,7 @@ impl ToolSpan {
                 .as_str()
                 .is_some_and(|value| http::HeaderValue::from_str(value).is_ok())
         {
-            tracing::warn!("invalid MCP baggage; omitting it");
+            tracing::warn!(%server_name, "invalid MCP baggage; omitting it");
             meta.remove("baggage");
         }
         Self {
@@ -206,6 +234,34 @@ mod tests {
             "ff-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01",
         ] {
             assert!(parse_traceparent(invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn future_traceparent_versions_preserve_standard_fields() {
+        let fields = "0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01";
+        let expected = parse_traceparent(&format!("00-{fields}")).unwrap();
+        for value in [
+            format!("01-{fields}"),
+            format!("fe-{fields}-future-extension"),
+        ] {
+            let parsed = parse_traceparent(&value).unwrap();
+            assert_eq!(parsed.trace_id(), expected.trace_id());
+            assert_eq!(parsed.span_id(), expected.span_id());
+            assert_eq!(parsed.trace_flags(), expected.trace_flags());
+            assert!(parsed.is_remote());
+        }
+        for value in [
+            format!("00-{fields}-future-extension"),
+            format!("ff-{fields}"),
+            format!("ff-{fields}-future-extension"),
+            format!("fg-{fields}"),
+            format!("1-{fields}"),
+            format!("01-{fields}extra"),
+            "01-00000000000000000000000000000000-00f067aa0ba902b7-01-extra".to_owned(),
+            "01-0af7651916cd43dd8448eb211c80319c-0000000000000000-01-extra".to_owned(),
+        ] {
+            assert!(parse_traceparent(&value).is_none(), "{value}");
         }
     }
 

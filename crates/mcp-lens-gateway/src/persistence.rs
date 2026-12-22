@@ -50,18 +50,34 @@ pub async fn register_server(
     Ok(())
 }
 
+#[cfg(test)]
 pub async fn cost_attributor(
     store: &SqliteStore,
     server: String,
 ) -> Result<CostAttributor, AppError> {
+    cost_attributors(store, [server])
+        .await?
+        .pop()
+        .ok_or_else(|| "missing cost attributor".into())
+}
+
+pub async fn cost_attributors(
+    store: &SqliteStore,
+    servers: impl IntoIterator<Item = String>,
+) -> Result<Vec<CostAttributor>, AppError> {
     let pricing = Arc::new(SqlitePricingConfigSource::load(store).await?);
-    if !pricing.has_models(&server).await {
-        tracing::warn!(server_name = %server, "no PricingModel configured; unattributed costs will be recorded as zero");
+    let sink = Arc::new(SqliteCostSink::new(store));
+    let mut costs = Vec::new();
+    for server in servers {
+        if !pricing.has_models(&server).await {
+            tracing::warn!(server_name = %server, "no PricingModel configured; unattributed costs will be recorded as zero");
+        }
+        costs.push(
+            CostAttributor::new(server, pricing.clone(), sink.clone())
+                .with_sink_deadline(Duration::from_secs(30)),
+        );
     }
-    Ok(
-        CostAttributor::new(server, pricing, Arc::new(SqliteCostSink::new(store)))
-            .with_sink_deadline(Duration::from_secs(30)),
-    )
+    Ok(costs)
 }
 
 pub async fn seed_pricing(

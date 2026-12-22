@@ -12,6 +12,7 @@ Phase 5 implementation; a release is published only by tagging the matching vers
 
 ### Added
 
+- Multi-server MCP path routing, isolated sessions, per-server readiness and shared shutdown deadline.
 - TOML configuration, environment precedence, validated SQLite registry/pricing upserts, and example configuration.
 - Operational HTTP health, readiness, and Prometheus metrics endpoints.
 - Configurable graceful shutdown and structured JSON logging.

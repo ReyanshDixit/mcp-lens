@@ -26,11 +26,12 @@ serde.workspace = true
 toml.workspace = true
 tempfile.workspace = true
 reqwest.workspace = true
+rmcp.workspace = true
+tower.workspace = true
+futures.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 async-trait.workspace = true
-rmcp.workspace = true
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
-tower.workspace = true
 sqlx.workspace = true

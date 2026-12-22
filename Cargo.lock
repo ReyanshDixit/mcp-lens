@@ -1148,6 +1148,7 @@ version = "0.5.0"
 dependencies = [
  "async-trait",
  "axum",
+ "futures",
  "mcp-lens-core",
  "mcp-lens-storage-sqlite",
  "mcp-lens-ui",
