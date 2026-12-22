@@ -31,7 +31,7 @@ mcp-lens is a single-binary Rust gateway that accepts Streamable HTTP MCP sessio
 
 **When to use mcp-lens:** choose it when you run session-based MCP in production and need per-call trace and cost correlation. Use general application performance monitoring (APM) for instrumentation inside applications and LLM providers; mcp-lens complements it rather than replacing it. It is not an authentication or authorization proxy, a billing-grade ledger, or a hosted SaaS.
 
-> Release status: v1.0.0 is being prepared. Source builds are available; release-candidate and Docker publication verification and exact large aggregate accounting remain release gates. See Known limitations before using it for critical accounting.
+> Release status: v1.0.0 is being prepared. Source builds are available; release-candidate native builds, checksums and Docker publication/smoke verification remain release gates. See Known limitations before using it for critical accounting.
 
 <h2 align="center">Why mcp-lens?</h2>
 
@@ -218,7 +218,7 @@ docker run --rm --name mcp-lens -p 127.0.0.1:8080:8080 \
   mcp-lens
 ```
 
-The Dockerfile builds a locked release binary in a Rust builder image and runs it in non-root distroless Debian 12. The gateway listens on all container interfaces, but the host port mapping above binds to loopback. On a fresh database without configured prices, unannotated calls record zero cost with a warning. See Operations for mounting a full TOML configuration, networking, persistence and health checks. No registry image has been published by the current release workflow.
+The Dockerfile builds a locked release binary in a Rust builder image and runs it in non-root distroless Debian 12. The gateway listens on all container interfaces, but the host port mapping above binds to loopback. On a fresh database without configured prices, unannotated calls record zero cost with a warning. See Operations for mounting a full TOML configuration, networking, persistence and health checks. The release workflow is configured to publish verified multi-platform GHCR images; no candidate image has been verified or published yet.
 
 ### Release binary installation
 
@@ -543,7 +543,15 @@ While the container is running, its built-in healthcheck executes the gateway's 
 docker exec mcp-lens /usr/local/bin/mcp-lens-gateway healthcheck
 ```
 
-A standalone healthcheck container cannot probe another container's loopback listener without sharing its network namespace. The current workflow does not build/publish registry images; source Docker builds are the alternative until the candidate pipeline is verified.
+Running `docker run --rm mcp-lens healthcheck` by itself fails with connection refused: no gateway is listening in that container. The healthcheck subcommand does not start a gateway. Run the full container with a reachable downstream as shown above, then in another terminal:
+
+```sh
+curl -fsS http://127.0.0.1:8080/healthz
+curl -fsS http://127.0.0.1:8080/readyz
+docker exec mcp-lens /usr/local/bin/mcp-lens-gateway healthcheck
+```
+
+The healthcheck must exit zero; inspect readiness for the configured server's `up` status. When finished, run `docker stop mcp-lens`. The tagged release workflow publishes `ghcr.io/reyanshdixit/mcp-lens:<tag>` only after building and verifying both Linux architectures; `latest` is reserved for stable releases. Verify the actual release candidate before using a registry image.
 
 ### Production deployment checklist
 
@@ -557,7 +565,7 @@ A standalone healthcheck container cannot probe another container's loopback lis
 | Storage | Local writable restricted SQLite directory, durable volume, regular consistent backups, tested restore, retention and monitoring of disk size/free space. |
 | Monitoring | Scrape /metrics, probe /healthz and /readyz, alert on per-server probe status, errors, timeouts, slow requests and telemetry sink failures. |
 | Lifecycle | Use a process supervisor, send SIGTERM and allow the configured grace plus finalization, test restart and recovery, protect logs and DB files. |
-| Release gates | Validate candidate artifacts/checksums and container publish/smoke after workflow fixes; resolve exact aggregate overflow before depending on release-grade accounting. |
+| Release gates | Validate the RC's four native artifacts/checksums and both published container platforms before tagging stable. |
 
 <h2 align="center">Security</h2>
 
@@ -593,11 +601,11 @@ The Docker image runs as non-root (65532:65532) with a separate data directory. 
 - **Tenancy/auth:** tenants schema and default row exist; the gateway uses `default` for all events and does not enforce tenant authorization. Multi-server routing is single-process, not multi-tenant routing. No authentication, TLS or verified caller identity.
 - **Server name slugs:** path-unsafe names are rejected on active configuration; historical database rows remain readable and are not renamed.
 - **Pricing and telemetry durability:** cost/trace persistence is asynchronous, best-effort; no durable outbox, exactly-once guarantee or independent annotation verification. Cost results can be lost on abrupt termination or permanent sink/export failure. Metrics are process-local and not a billing ledger. There is no gateway-managed exponential backoff for OTLP exports; exporter behavior depends on the SDK.
-- **Aggregate range:** per-event amounts fit signed i64. Summing sufficiently large valid costs in SQLite can exceed that range; dashboard summary/cost views return an error rather than a silently clamped or floating-point total. The storage-only readiness probe is independent of aggregate sums. Exact wider aggregate accounting is unresolved and a release blocker.
+- **Aggregate range:** per-event amounts remain signed i64 micro-cents; aggregates use checked i128 integer accumulation rather than SQLite integer SUM, and dashboard USD formatting uses integer rounding. A total beyond the widened range returns an explicit error, not a clamped or floating-point value. The storage-only readiness probe is independent of aggregate sums.
 - **Probes and shutdown:** readiness uses the last initialization probe; unavailable servers are retried on route requests, not continuously monitored. Arbitrary task cancellation may bypass explicit probe close; the shutdown grace covers shared drain rather than a strict whole-process exit budget.
 - **Resource and status limits:** no global admission cap for sessions or outstanding reverse requests; use ingress limits. Large local trace hierarchies and summary queries may be expensive. A downstream error identical to the gateway timeout code/message/no-data tuple can be classified as a timeout; typed error provenance is not yet implemented.
 - **Configuration:** registry/prices are additive, not authoritative deletes. A failed multi-row configuration update can leave previously committed rows; there is no atomic replacement of the entire registry.
-- **Release pipeline:** native release builds and checksums are configured, but the current tag guard rejects release-candidate tags and the workflow does not publish Docker images. Candidate workflow and actual artifact verification are required before tagging stable v1.0.0.
+- **Release pipeline:** the workflow accepts version-matching release candidates and stable tags, checks commit ancestry and CI, verifies native binaries and checksums, and builds and smoke-tests both container platforms before publishing. The actual candidate workflow and registry artifacts have not yet been verified; do not tag stable v1.0.0 until a candidate on the same commit passes.
 
 <h2 align="center">Upgrading to v1.0.0</h2>
 
@@ -626,7 +634,7 @@ cargo build --release --workspace --locked
 cargo audit --deny warnings
 ```
 
-Install `cargo-audit` v0.23.0 if not present (`cargo install cargo-audit --version 0.23.0 --locked`). CI runs formatting, locked release builds/tests, strict Clippy and dependency auditing. Native release matrix targets x86-64/AArch64 Linux GNU and macOS, with SHA256SUMS for all four binaries; do not tag v1.0.0 until candidate and Docker publication blockers have been fixed and the candidate verified.
+Install `cargo-audit` v0.23.0 if not present (`cargo install cargo-audit --version 0.23.0 --locked`). CI runs formatting, locked release builds/tests, strict Clippy and dependency auditing. Native release matrix targets x86-64/AArch64 Linux GNU and macOS, with SHA256SUMS for all four binaries; do not tag v1.0.0 until the release candidate on the same commit has passed native builds, artifact checksum verification, and Docker publication and smoke checks.
 
 Keep changes focused, document behavior and limitations, write deterministic regression tests, and open draft pull requests for human review. See [CONTRIBUTING.md](CONTRIBUTING.md) for development and SQLx metadata regeneration, [VERSIONING.md](VERSIONING.md) for the release policy and [CHANGELOG.md](CHANGELOG.md) for historical changes.
 

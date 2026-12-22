@@ -13,6 +13,12 @@ the matching version.
 
 ## [Unreleased]
 
+### Fixed
+
+- Widen aggregate monetary totals to checked i128 integers without altering stored per-call amounts or migrations.
+- Verify version-matching release candidate tags and native binaries; build and smoke-test both Linux container platforms before registry publication.
+- Add continuous container verification and regression coverage for historical server names and failed-call structured logs.
+
 ## [1.0.0] - 2026-12-22
 
 ### Added
