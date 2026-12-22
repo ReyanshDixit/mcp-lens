@@ -1,4 +1,6 @@
+mod http_transport;
 pub mod protocol;
+pub mod trace_context;
 
 use async_trait::async_trait;
 use std::time::Duration;
