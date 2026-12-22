@@ -410,6 +410,13 @@ impl Config {
         let args = env("MCP_LENS_DOWNSTREAM_ARGS")?;
         let name = env("MCP_LENS_SERVER_NAME")?;
         if url.is_some() || command.is_some() {
+            if config.servers.len() > 1 {
+                return Err(invalid(
+                    "MCP_LENS_DOWNSTREAM_HTTP/COMMAND",
+                    config.servers.len(),
+                    "legacy env-var downstream config only supports single-server deployments; multi-server requires TOML",
+                ));
+            }
             if url.is_some() && command.is_some() {
                 return Err(invalid(
                     "MCP_LENS_DOWNSTREAM_HTTP/COMMAND",
@@ -548,13 +555,6 @@ impl Config {
         if let Some(server) = &self.legacy_server {
             server.validate()?;
         }
-        if self.legacy_server.is_none() && self.servers.iter().filter(|s| s.enabled).count() > 1 {
-            return Err(invalid(
-                "servers.enabled",
-                "multiple enabled servers",
-                "at most one active downstream; multi-server routing is not supported",
-            ));
-        }
         let mut keys = HashSet::new();
         for pricing in &self.pricing {
             pricing.model()?;
@@ -642,6 +642,7 @@ impl Config {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn active_server(&self) -> Result<&Server, Error> {
         self.legacy_server
             .as_ref()
@@ -654,10 +655,34 @@ impl Config {
                 )
             })
     }
+    fn effective_servers(&self) -> Vec<Server> {
+        let mut servers = self.servers.clone();
+        if let Some(legacy) = &self.legacy_server {
+            servers.retain(|server| server.name != legacy.name);
+            for server in &mut servers {
+                server.enabled = false;
+            }
+            servers.push(legacy.clone());
+        }
+        servers
+    }
+
+    pub fn runtime_servers(&self) -> Result<Vec<Server>, Error> {
+        let servers = self.effective_servers();
+        if !servers.iter().any(|server| server.enabled) {
+            return Err(invalid(
+                "servers.enabled",
+                "no enabled server",
+                "at least one enabled TOML server or legacy MCP_LENS_DOWNSTREAM_HTTP/COMMAND",
+            ));
+        }
+        Ok(servers)
+    }
+
     pub async fn apply_registry(&self, store: &SqliteStore, timestamp: i64) -> Result<(), Error> {
         let existing = store.list_servers().await?;
         self.validate_pricing_servers(existing.iter().map(|s| s.name.as_str()))?;
-        for server in self.servers.iter().chain(&self.legacy_server) {
+        for server in &self.effective_servers() {
             store.register_server(&server.record()?).await?;
         }
         for pricing in &self.pricing {
@@ -673,10 +698,9 @@ impl Config {
         Ok(())
     }
     pub fn log(&self) {
-        let registry = self
-            .servers
+        let effective_servers = self.effective_servers();
+        let registry = effective_servers
             .iter()
-            .chain(&self.legacy_server)
             .map(|s| {
                 (
                     &s.name,
@@ -690,7 +714,7 @@ impl Config {
             .collect::<Vec<_>>();
         tracing::info!(
             file = ?self.file,
-            active_server = ?self.active_server().ok().map(|s| &s.name),
+            enabled_servers = ?effective_servers.iter().filter(|s| s.enabled).map(|s| &s.name).collect::<Vec<_>>(),
             listener = ?self.listener,
             storage = ?self.storage,
             service_name = %self.observability.service_name,

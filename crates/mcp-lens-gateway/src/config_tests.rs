@@ -107,10 +107,6 @@ fn validation_names_invalid_fields() {
             "servers.name",
         ),
         (
-            "[[servers]]\nname='a'\ntransport='stdio'\ncommand='python'\n[[servers]]\nname='b'\ntransport='http'\nurl='http://localhost'",
-            "servers.enabled",
-        ),
-        (
             "[[pricing]]\nserver='s'\nmodel='fixed'\ncost_micro_cents=-1",
             "cost_micro_cents",
         ),
@@ -213,7 +209,10 @@ fn loading_flow_and_cli_precedence() {
 fn environment_scalar_overrides_and_legacy_aliases() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
-    std::fs::write(&path, EXAMPLE).unwrap();
+    // Phase 7 prohibits legacy transport overrides when TOML lists multiple servers.
+    let single = EXAMPLE.split("[[servers]]").next().unwrap().to_owned()
+        + "\n[[servers]]\nname='local-tools'\ntransport='stdio'\ncommand='python3'\n";
+    std::fs::write(&path, single).unwrap();
     let env = [
         ("MCP_LENS_HOST", "0.0.0.0"),
         ("MCP_LENS_BIND_ADDR", "127.0.0.1"),
@@ -264,7 +263,7 @@ fn environment_scalar_overrides_and_legacy_aliases() {
     assert_eq!(config.timeout.downstream_ms, 6);
     assert_eq!(config.active_server().unwrap().name, "legacy");
     assert_eq!(config.observability.http_rate_microusd, Some(7));
-    assert_eq!(config.servers.len(), 2);
+    assert_eq!(config.servers.len(), 1);
 }
 
 #[tokio::test]
@@ -477,4 +476,47 @@ fn allowed_hosts_environment_override_and_validation() {
             "{host}"
         );
     }
+}
+
+#[test]
+fn multiple_enabled_servers_are_accepted_and_legacy_multi_config_is_rejected() {
+    // Phase 7 replaces Phase 6's multiple-enabled rejection with path-based routing.
+    let multiple = "[[servers]]\nname='a'\ntransport='stdio'\ncommand='python'\n[[servers]]\nname='b'\ntransport='http'\nurl='http://localhost'";
+    let config = parse(multiple);
+    config.validate().unwrap();
+    assert_eq!(
+        config
+            .runtime_servers()
+            .unwrap()
+            .iter()
+            .filter(|s| s.enabled)
+            .count(),
+        2
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, multiple).unwrap();
+    let error = Config::load_with(Some(path), Path::new("unused"), |key| {
+        Ok((key == "MCP_LENS_DOWNSTREAM_COMMAND").then(|| "python3".to_owned()))
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("multi-server requires TOML"));
+    let empty = Config::default();
+    assert!(
+        empty
+            .runtime_servers()
+            .unwrap_err()
+            .to_string()
+            .contains("no enabled server")
+    );
+    let disabled =
+        parse("[[servers]]\nname='a'\ntransport='stdio'\ncommand='python'\nenabled=false");
+    assert!(
+        disabled
+            .runtime_servers()
+            .unwrap_err()
+            .to_string()
+            .contains("no enabled server")
+    );
 }

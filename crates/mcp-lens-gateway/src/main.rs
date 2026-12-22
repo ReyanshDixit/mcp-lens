@@ -1,6 +1,7 @@
 mod config;
 mod operational;
 mod persistence;
+mod routing;
 use axum::{
     Router,
     extract::{Request, State},
@@ -10,11 +11,8 @@ use axum::{
     routing::get,
 };
 use mcp_lens_core::operations::Operations;
-use mcp_lens_core::{
-    RequestSpan, SpanStore,
-    cost::CostAttributor,
-    protocol::{BrokerConfig, Downstream},
-};
+use mcp_lens_core::protocol::Downstream;
+use mcp_lens_core::{RequestSpan, SpanStore, cost::CostAttributor, protocol::BrokerConfig};
 use mcp_lens_storage_sqlite::SqliteStore;
 use opentelemetry::trace::TracerProvider;
 use opentelemetry_otlp::{Protocol, WithExportConfig};
@@ -22,7 +20,7 @@ use opentelemetry_sdk::trace::SdkTracerProvider;
 use std::{
     net::{Ipv4Addr, SocketAddrV4},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[derive(Clone, Debug)]
@@ -95,6 +93,7 @@ impl HttpConfig {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone)]
 struct GatewayState {
     store: Arc<SqliteStore>,
@@ -117,18 +116,6 @@ async fn local_host(State(config): State<HttpConfig>, request: Request, next: Ne
     }
 }
 
-async fn observe(State(state): State<GatewayState>, request: Request, next: Next) -> Response {
-    let method = request.method().to_string();
-    let started = Instant::now();
-    let response = next.run(request).await;
-    let cost = state.rate_microusd;
-    let span = RequestSpan::finished(method, response.status().as_u16(), started.elapsed(), cost);
-    if let Err(error) = state.store.record(&span).await {
-        tracing::error!(%error, "failed to persist request span");
-    }
-    response
-}
-
 #[cfg(test)]
 fn build_app(state: GatewayState) -> Router {
     build_app_with_cost(state, CostAttributor::transient("downstream"))
@@ -139,36 +126,43 @@ fn build_app_with_cost(state: GatewayState, cost: CostAttributor) -> Router {
     build_operational_app(state, cost, Operations::default())
 }
 
+#[cfg(test)]
 fn build_operational_app(
     state: GatewayState,
     cost: CostAttributor,
     operations: Operations,
 ) -> Router {
-    let readiness = operational::Readiness {
-        operations: operations.clone(),
-        store: state.store.clone(),
-        initialized: true,
-        registry_loaded: operational::registry_loaded(&state.broker.downstream),
-    };
-    let mut service = mcp_lens_core::protocol::streamable_http_with_operations(
-        state.broker.clone(),
+    let loaded = operational::registry_loaded(&state.broker.downstream);
+    let route = routing::ServerRoute::known(
+        cost.server_name().to_owned(),
+        state.broker,
         cost,
-        operations,
+        operations.clone(),
+        &state.http,
+        loaded,
     );
-    service
-        .config
-        .allowed_hosts
-        .extend(state.http.allowed_hosts.iter().cloned());
-    let http = state.http.clone();
-    let mcp = Router::new()
-        .route_service(&http.path, service)
-        .route_layer(middleware::from_fn_with_state(state.clone(), observe));
-    let ui = mcp_lens_ui::router(mcp_lens_ui::UiState {
-        store: state.store.clone(),
-    });
+    let registry = routing::Registry::new(vec![route], state.store.clone(), state.rate_microusd);
+    build_multi_app(state.http, state.store, registry, operations, loaded)
+}
+
+fn build_multi_app(
+    http: HttpConfig,
+    store: Arc<SqliteStore>,
+    registry: routing::Registry,
+    operations: Operations,
+    registry_loaded: bool,
+) -> Router {
+    let readiness = operational::Readiness {
+        operations,
+        store: store.clone(),
+        initialized: true,
+        registry_loaded,
+        servers: registry.health(),
+    };
+    let mcp = registry.router(&http.path);
+    let ui = mcp_lens_ui::router(mcp_lens_ui::UiState { store });
     Router::new()
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
-        .with_state(state)
         .merge(mcp)
         .merge(ui)
         .merge(operational::router(readiness))
@@ -227,9 +221,7 @@ async fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Se
         None => {}
         Some(_) => return Err("unknown command".into()),
     }
-    let server = config.active_server()?;
-    let downstream = server.downstream()?;
-    let server_name = server.name.clone();
+    let servers = config.runtime_servers()?;
     config.validate_storage()?;
     config.validate_new_database_pricing()?;
     operational::init_logging(&config.observability.log_format)?;
@@ -260,29 +252,64 @@ async fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Se
         .with_batch_exporter(exporter)
         .with_batch_exporter(mcp_lens_storage_sqlite::SqliteSpanExporter::new(&store))
         .build();
-    let state = GatewayState {
-        http: http.clone(),
-        store: store.clone(),
-        rate_microusd: config.observability.http_rate_microusd,
-        broker: BrokerConfig {
-            downstream,
-            timeout: Duration::from_millis(config.timeout.downstream_ms),
-            tracer: provider.tracer("mcp-lens"),
-        },
-    };
-    let cost = persistence::cost_attributor(&store, server_name).await?;
-    config.log();
     let operations = Operations::default();
-    let app = build_operational_app(state, cost.clone(), operations.clone());
+    let costs = persistence::cost_attributors(
+        &store,
+        servers
+            .iter()
+            .filter(|server| server.enabled)
+            .map(|server| server.name.clone()),
+    )
+    .await?;
+    let mut routes = Vec::with_capacity(servers.len());
+    let mut enabled_costs = costs.iter();
+    for server in servers {
+        if server.enabled {
+            let cost = enabled_costs
+                .next()
+                .ok_or("missing server cost attributor")?
+                .clone();
+            routes.push(routing::ServerRoute::enabled(
+                server.name.clone(),
+                BrokerConfig {
+                    downstream: server.downstream()?,
+                    timeout: Duration::from_millis(config.timeout.downstream_ms),
+                    tracer: provider.tracer("mcp-lens"),
+                },
+                cost,
+                operations.clone(),
+                &http,
+            ));
+        } else {
+            routes.push(routing::ServerRoute::disabled(server.name));
+        }
+    }
+    let registry = routing::Registry::new(
+        routes,
+        store.clone(),
+        config.observability.http_rate_microusd,
+    );
+    registry.probe_all().await;
+    config.log();
+    let app = build_multi_app(
+        http.clone(),
+        store.clone(),
+        registry.clone(),
+        operations.clone(),
+        !registry.enabled_names().is_empty(),
+    );
     let listener = tokio::net::TcpListener::bind(http.bind_address()).await?;
-    tracing::info!(address = %listener.local_addr()?, path = %http.path, "gateway listening");
+    tracing::info!(address = %listener.local_addr()?, path = %http.path, enabled_servers = ?registry.enabled_names(), bare_endpoint_enabled = registry.enabled_names().len() == 1, "gateway listening (per-server paths under base path)");
     let retention = retention.spawn(store.clone());
-    let forced = operational::serve(listener, app, operations, grace).await;
+    let forced = operational::serve(listener, app, operations, grace, || {
+        registry.close_sessions()
+    })
+    .await;
     if let Some((stop, task)) = retention {
         stop.send_replace(true);
         task.await?;
     }
-    cost.drain().await;
+    futures::future::join_all(costs.iter().map(CostAttributor::drain)).await;
     let shutdown = tokio::task::spawn_blocking(move || provider.shutdown()).await;
     store.close().await;
     shutdown??;
@@ -311,3 +338,6 @@ mod ui_tests;
 
 #[cfg(test)]
 mod config_tests;
+
+#[cfg(test)]
+mod routing_tests;

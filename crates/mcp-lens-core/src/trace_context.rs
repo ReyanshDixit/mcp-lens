@@ -55,16 +55,38 @@ impl ToolSpan {
         session: &str,
         protocol: &str,
         tool: &str,
+        server_name: &str,
     ) -> Self {
-        Self::start_at(tracer, meta, session, protocol, tool, SystemTime::now())
+        Self::start_at_for_server(
+            tracer,
+            meta,
+            session,
+            protocol,
+            tool,
+            server_name,
+            SystemTime::now(),
+        )
     }
 
+    #[cfg(test)]
     fn start_at(
         tracer: &SdkTracer,
         meta: &mut RequestMetaObject,
         session: &str,
         protocol: &str,
         tool: &str,
+        start: SystemTime,
+    ) -> Self {
+        Self::start_at_for_server(tracer, meta, session, protocol, tool, "fixture", start)
+    }
+
+    fn start_at_for_server(
+        tracer: &SdkTracer,
+        meta: &mut RequestMetaObject,
+        session: &str,
+        protocol: &str,
+        tool: &str,
+        server_name: &str,
         start: SystemTime,
     ) -> Self {
         let mut parent = Context::new();
@@ -83,7 +105,9 @@ impl ToolSpan {
                         state,
                     ));
                 }
-                None => tracing::warn!("invalid MCP traceparent; starting a root span"),
+                None => {
+                    tracing::warn!(%server_name, "invalid MCP traceparent; starting a root span")
+                }
             }
         }
         let span = tracer
@@ -95,6 +119,7 @@ impl ToolSpan {
                 KeyValue::new("mcp.session.id", session.to_owned()),
                 KeyValue::new("mcp.protocol.version", protocol.to_owned()),
                 KeyValue::new("mcp.tool.name", tool.to_owned()),
+                KeyValue::new("server.name", server_name.to_owned()),
             ])
             .start_with_context(tracer, &parent);
         let context = span.span_context();
@@ -115,7 +140,7 @@ impl ToolSpan {
                 .as_str()
                 .is_some_and(|value| http::HeaderValue::from_str(value).is_ok())
         {
-            tracing::warn!("invalid MCP baggage; omitting it");
+            tracing::warn!(%server_name, "invalid MCP baggage; omitting it");
             meta.remove("baggage");
         }
         Self {

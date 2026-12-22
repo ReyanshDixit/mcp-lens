@@ -1,4 +1,6 @@
-use super::{Downstream, HttpConfig, SpanStore, SqliteStore};
+#[cfg(test)]
+use super::Downstream;
+use super::{HttpConfig, SpanStore, SqliteStore, routing::ServerHealth};
 use axum::{Json, Router, extract::State, http::StatusCode, response::IntoResponse, routing::get};
 use mcp_lens_core::operations::Operations;
 use serde_json::json;
@@ -15,8 +17,10 @@ pub(crate) struct Readiness {
     pub store: Arc<SqliteStore>,
     pub initialized: bool,
     pub registry_loaded: bool,
+    pub servers: Vec<ServerHealth>,
 }
 
+#[cfg(test)]
 pub(crate) fn registry_loaded(downstream: &Downstream) -> bool {
     match downstream {
         Downstream::Stdio { program, .. } => !program.trim().is_empty(),
@@ -39,17 +43,32 @@ async fn ready(State(state): State<Readiness>) -> impl IntoResponse {
     ) {
         failed.push("storage_reachable");
     }
-    if failed.is_empty() {
-        (
-            StatusCode::OK,
-            Json(json!({"status":"ready","failed_checks":[]})),
-        )
-    } else {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"status":"not_ready","failed_checks":failed})),
-        )
+    let ready = failed.is_empty();
+    let mut failed = failed.into_iter().map(str::to_owned).collect::<Vec<_>>();
+    if state.registry_loaded {
+        failed.extend(
+            state
+                .servers
+                .iter()
+                .filter(|server| server.enabled && !server.available())
+                .map(|server| format!("downstream:{}", server.name)),
+        );
     }
+    let servers = state
+        .servers
+        .iter()
+        .map(|server| json!({"name":server.name,"enabled":server.enabled,"status":server.status()}))
+        .collect::<Vec<_>>();
+    (
+        if ready {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        },
+        Json(
+            json!({"status":if ready { "ready" } else { "not_ready" },"failed_checks":failed,"servers":servers}),
+        ),
+    )
 }
 
 async fn metrics(State(state): State<Readiness>) -> impl IntoResponse {
@@ -114,6 +133,7 @@ pub(crate) async fn serve(
     app: Router,
     operations: Operations,
     grace: Duration,
+    close_sessions: impl FnOnce(),
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let (stop, stopped) = oneshot::channel();
     let mut server = tokio::spawn(async move {
@@ -143,16 +163,27 @@ pub(crate) async fn serve(
         );
         let _ = timeout(Duration::from_millis(250), operations.wait_idle()).await;
     }
-    let server_deadline = if cancelled > 0 {
+    close_sessions();
+    operations.close_connections();
+    let cleanup_deadline = if cancelled > 0 {
         Instant::now() + Duration::from_millis(100)
     } else {
         deadline
     };
-    match timeout_at(server_deadline, &mut server).await {
+    let (server_result, closed) = tokio::join!(
+        timeout_at(cleanup_deadline, &mut server),
+        timeout_at(cleanup_deadline, operations.wait_connections_closed())
+    );
+    match server_result {
         Ok(result) => result??,
         Err(_) => server.abort(),
     }
-    Ok(operations.cancelled_count() > 0 || (cancelled > 0 && operations.inflight() > 0))
+    if closed.is_err() {
+        tracing::warn!("downstream connection cleanup exceeded shared shutdown deadline");
+    }
+    Ok(operations.cancelled_count() > 0
+        || (cancelled > 0 && operations.inflight() > 0)
+        || closed.is_err())
 }
 
 pub(crate) async fn healthcheck(

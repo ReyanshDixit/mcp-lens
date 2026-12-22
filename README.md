@@ -20,8 +20,8 @@ A single Rust binary that sits between MCP agents and downstream MCP servers, re
 
 <h2 align="center">What it does</h2>
 
-- **Brokers MCP traffic transparently.** Inbound Streamable HTTP (`/mcp`) is forwarded to a downstream MCP server over stdio or Streamable HTTP. Initialization and capability negotiation are proxied, and downstream JSON-RPC errors are returned unchanged.
-- **Traces every tool call.** One OpenTelemetry span per `tools/call` with `mcp.method.name`, `mcp.session.id`, `mcp.protocol.version`, `mcp.tool.name`, and `mcp.tool.call.id`, exported over OTLP and persisted to SQLite.
+- **Brokers MCP traffic transparently.** Inbound Streamable HTTP (`/mcp/{server_name}`) is forwarded to the selected downstream MCP server over stdio or Streamable HTTP. The bare base path is a compatibility alias for a single enabled server. Initialization and capability negotiation are proxied, and downstream JSON-RPC errors are returned unchanged.
+- **Traces every tool call.** One OpenTelemetry span per `tools/call` with `mcp.method.name`, `mcp.session.id`, `mcp.protocol.version`, `mcp.tool.name`, `mcp.tool.call.id`, and `server.name`, exported over OTLP and persisted to SQLite.
 - **Prices every tool call.** `Token`, `Fixed`, and `Duration` pricing models in integer micro-cents, with downstream `_meta.cost` annotations taking precedence.
 - **Shows the result.** A five-page server-rendered dashboard over the same listener as the broker.
 
@@ -40,6 +40,9 @@ Agent
   v
 Axum listener and router  ----> /healthz, /readyz, /metrics
   |
+  v
+Select configured server from /mcp/{server_name}
+  |  independent session manager for each enabled server
   v
 rmcp StreamableHttpService
   |-- initialize: negotiate capabilities, create downstream session
@@ -70,7 +73,8 @@ cargo run --locked -p mcp-lens-gateway -- --config mcp-lens.toml
 | Endpoint | URL |
 | --- | --- |
 | Dashboard | `http://127.0.0.1:8080/` |
-| MCP endpoint | `http://127.0.0.1:8080/mcp` |
+| MCP compatibility endpoint | `http://127.0.0.1:8080/mcp` (one enabled server only) |
+| Named MCP endpoint | `http://127.0.0.1:8080/mcp/local-tools` |
 | Liveness | `http://127.0.0.1:8080/healthz` |
 | Readiness | `http://127.0.0.1:8080/readyz` |
 | Metrics | `http://127.0.0.1:8080/metrics` |
@@ -105,9 +109,16 @@ Copy [`mcp-lens.example.toml`](mcp-lens.example.toml) to `mcp-lens.toml` and adj
 
 The standard OTLP exporter environment, including `OTEL_EXPORTER_OTLP_HEADERS`, remains supported. Effective configuration is logged at `INFO` with URL credentials and query strings removed, child argument values omitted, and exporter headers never logged.
 
-**Servers.** Each `[[servers]]` entry has a unique nonempty `name`, `transport` (`stdio` or `http`), and optional `enabled` (default `true`). Stdio requires `command` and accepts an optional `args` array. HTTP requires an absolute HTTP(S) `url`. The transparent broker routes to exactly one downstream per process: enable one TOML server and leave other registry entries disabled. Multiple enabled TOML servers without a legacy transport override are rejected. Historical database registry rows are displayed but do not select the active downstream.
+**Servers.** Each `[[servers]]` entry has a unique nonempty `name`, `transport` (`stdio` or `http`), and optional `enabled` (default `true`). Stdio requires `command` and accepts an optional `args` array. HTTP requires an absolute HTTP(S) `url`. Enable one or more TOML servers; startup requires at least one. Historical database registry rows are displayed but do not select active downstreams.
 
-**Environment-only deployments.** Set exactly one of `MCP_LENS_DOWNSTREAM_HTTP` or `MCP_LENS_DOWNSTREAM_COMMAND`; the latter accepts `MCP_LENS_DOWNSTREAM_ARGS` as a JSON array. `MCP_LENS_SERVER_NAME` defaults to `downstream`. These legacy variables select one active downstream instead of the TOML selection; all TOML registry rows are still upserted.
+**Environment-only deployments.** Set exactly one of `MCP_LENS_DOWNSTREAM_HTTP` or `MCP_LENS_DOWNSTREAM_COMMAND`; the latter accepts `MCP_LENS_DOWNSTREAM_ARGS` as a JSON array. `MCP_LENS_SERVER_NAME` defaults to `downstream`. These legacy variables select one active downstream instead of the TOML selection. Combining a legacy transport override with more than one TOML server entry is an error, even if other entries are disabled; multi-server deployments use TOML. When a legacy override selects a different name from the one TOML entry, that entry is registered as disabled and only the legacy server is routable.
+
+### Multi-server routing
+The MCP listener base path is `listener.mcp_path` (default `/mcp`). For servers named `fs` and `db`, clients connect to `/mcp/fs` or `/mcp/db`. URL-encode the configured name as a single path segment if needed. One independent rmcp service and session manager per server isolates sessions and request IDs; a client token issued on one server is not valid on another. With exactly one enabled server, `/mcp` and its named endpoint share that service and session manager. When multiple servers are enabled, the bare base path returns 404 JSON (`multiple_servers`); if none are configured the router returns 404 (`not_configured`), although gateway startup rejects this configuration. Unknown names return 404 with `server_name` and the configured names; disabled servers return 404. Known unavailable servers return 503. These route rejections create no MCP sessions, request spans or cost events.
+
+Path routing retains standard client URLs and protocol semantics without adding custom routing headers or rewriting tool names. `tools/list` returns only the selected server's tools. `tools/call` uses that server's pricing and metrics labels, and spans carry `server.name`. There is no aggregated tool discovery or tool-name namespace.
+
+Enabled downstreams are checked concurrently on startup by a bounded MCP initialize handshake (at most the configured downstream timeout or two seconds), followed by closing the probe transport. Failed probes log WARN and only mark the affected server unavailable. Real client connections remain lazy and isolated per session, with their own capability negotiation. Requests to a server last known down attempt a bounded recheck; if the probe still fails, the gateway returns 503. Readiness is the last probe state, not a continuous connectivity monitor. Failure of an already-established session retains its normal MCP JSON-RPC error and cost attribution rather than rewriting the response.
 
 **Pricing.** Each `[[pricing]]` entry identifies a `server` and optionally a `tool` (omitted means the server-wide default). A `fixed` model uses `cost_micro_cents`, a `duration` model uses `rate_per_second_micro_cents`, and a `token` model requires both `prompt_rate_per_million_micro_cents` and `completion_rate_per_million_micro_cents`. All are nonnegative integers. TOML upserts run before loading the pricing cache; restart to apply changes.
 
@@ -179,12 +190,12 @@ Dashboard responses are not cached and carry a restrictive Content Security Poli
 All endpoints share the MCP listener and existing Host validation.
 
 - `GET /healthz` returns 200 while the process serves requests. No storage or downstream calls are made.
-- `GET /readyz` returns 200 with JSON when the gateway is initialized, accepting work, SQLite responds, and the downstream registry is loaded; otherwise 503 with a `failed_checks` array. Readiness is not a downstream connectivity probe.
-- `GET /metrics` emits Prometheus text:
+- `GET /readyz` returns 200 with JSON when the gateway is initialized, accepting work, SQLite responds, and at least one downstream is enabled; otherwise 503. The `servers` array lists each configured server with its name, enabled flag and last-probe status (`up`, `down`, `disabled`). Unavailable enabled servers appear in `failed_checks` as `downstream:<name>` without forcing the whole gateway unready under the enabled-server rule.
+- `GET /metrics` emits Prometheus text with `Cache-Control: no-store`:
   - `mcp_lens_tool_calls_total{server,tool,status}`
   - `mcp_lens_cost_micro_cents_total{server,tool}`
   - `mcp_lens_request_duration_seconds{server,tool}`
-  - `mcp_lens_inflight_requests`
+  - `mcp_lens_inflight_requests` (aggregate across all servers, no new labels)
 
 Counters are in-process and reset on restart. Event-derived values may briefly lag a call response; this is not the billing ledger. Metric label pairs are capped and overflow is grouped under `_other`.
 
@@ -198,11 +209,11 @@ Retention runs hourly by default, deleting rows strictly older than the cutoff i
 
 ### Graceful shutdown
 
-SIGTERM and SIGINT stop admission of new tool calls and stop the HTTP listener. In-flight calls may complete for the configured grace period; at expiry, outstanding calls are cancelled, log a WARN, and receive a shutdown JSON-RPC error. Normal drain exits with code 0; forced cancellation exits non-zero. Pending cost work and the OTLP exporter are drained on exit.
+SIGTERM and SIGINT stop admission of new tool calls and stop the HTTP listener. In-flight tool calls across all servers share one grace period; at expiry, outstanding calls are cancelled, log a WARN, and receive a shutdown JSON-RPC error. All session managers are cancelled and downstream transports are closed concurrently, not with a separate grace period per server. Normal drain exits with code 0; forced cancellation or transport cleanup exceeding the shared bound exits non-zero. The existing fixed, bounded cancellation-response cleanup and final pending cost/OTLP flush remain (final persistence is not a per-server grace period).
 
 ### JSON logging
 
-`MCP_LENS_LOG_FORMAT=json` emits structured logs; trace_id, span_id, and tool_call_id are included in the active tracing span fields, including cost processing and forced cancellation. Startup and unrelated logs do not carry tool-call trace context.
+`MCP_LENS_LOG_FORMAT=json` emits structured logs; server_name, trace_id, span_id, and tool_call_id are included in the active tracing span fields, including cost processing and forced cancellation. Startup logs enumerate enabled servers and whether the bare MCP endpoint is enabled. Unrelated logs do not carry tool-call trace context.
 
 <h2 align="center">Docker</h2>
 
@@ -234,7 +245,7 @@ This single-binary gateway has no built-in authentication or TLS. Deploy behind 
 - External parent spans are not persisted unless observed by this gateway; trace hierarchy includes locally observed spans.
 - The broker supports the initialize/session MCP lifecycle through 2025-11-25. Newer stateless discovery/subscription lifecycle and byte-for-byte unknown extension forwarding are not implemented.
 - The dashboard displays persisted observations, which may lag an in-flight tool call or pending span export.
-- Multi-server routing, authentication, and multi-tenancy are not implemented. Readiness checks the loaded registry, not live downstream availability.
+- Authentication, multi-tenancy, global tool discovery and continuous downstream health monitoring are not implemented. The ready endpoint reports per-server initialization probe status; an established session can subsequently fail independently.
 
 <h2 align="center">Development</h2>
 
