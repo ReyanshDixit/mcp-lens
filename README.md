@@ -4,7 +4,7 @@
 
 **Self-hosted observability and cost attribution gateway for the Model Context Protocol.**
 
-A single Rust binary that sits between MCP agents and downstream MCP servers, records every tool call as a correlated OpenTelemetry span and integer micro-cent cost event in SQLite, and serves a server-rendered dashboard on the same HTTP listener.
+A single Rust binary that sits between MCP agents and downstream MCP servers, records completed tool calls as correlated OpenTelemetry spans (subject to sampling) and integer micro-cent cost events in SQLite, and serves a server-rendered dashboard on the same HTTP listener.
 
 [![CI](https://github.com/ReyanshDixit/mcp-lens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ReyanshDixit/mcp-lens/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square)](LICENSE)
@@ -21,8 +21,8 @@ A single Rust binary that sits between MCP agents and downstream MCP servers, re
 <h2 align="center">What it does</h2>
 
 - **Brokers MCP traffic transparently.** Inbound Streamable HTTP (`/mcp/{server_name}`) is forwarded to the selected downstream MCP server over stdio or Streamable HTTP. The bare base path is a compatibility alias for a single enabled server. Initialization and capability negotiation are proxied, and downstream JSON-RPC errors are returned unchanged.
-- **Traces every tool call.** One OpenTelemetry span per `tools/call` with `mcp.method.name`, `mcp.session.id`, `mcp.protocol.version`, `mcp.tool.name`, `mcp.tool.call.id`, and `server.name`, exported over OTLP and persisted to SQLite.
-- **Prices every tool call.** `Token`, `Fixed`, and `Duration` pricing models in integer micro-cents, with downstream `_meta.cost` annotations taking precedence.
+- **Traces tool calls.** One OpenTelemetry span per `tools/call` with `mcp.method.name`, `mcp.session.id`, `mcp.protocol.version`, `mcp.tool.name`, `mcp.tool.call.id`, and `server.name`, exported over OTLP and persisted to SQLite when sampled.
+- **Attributes tool costs.** `Token`, `Fixed`, and `Duration` pricing models in integer micro-cents, with downstream `_meta.cost` annotations taking precedence.
 - **Shows the result.** A five-page server-rendered dashboard over the same listener as the broker.
 
 | Crate | Responsibility |
@@ -79,7 +79,7 @@ cargo run --locked -p mcp-lens-gateway -- --config mcp-lens.toml
 | Readiness | `http://127.0.0.1:8080/readyz` |
 | Metrics | `http://127.0.0.1:8080/metrics` |
 
-The gateway binds to loopback by default. Do not expose it through a reverse proxy without authentication and appropriate origin controls.
+The gateway binds to loopback by default. The example enables the local stdio fixture, registers a disabled HTTP server, and does not require a live OTLP collector to serve the dashboard. Do not expose it through a reverse proxy without authentication and appropriate origin controls.
 
 <h2 align="center">Configuration</h2>
 
@@ -122,6 +122,8 @@ Enabled downstreams are checked concurrently on startup by a bounded MCP initial
 
 **Pricing.** Each `[[pricing]]` entry identifies a `server` and optionally a `tool` (omitted means the server-wide default). A `fixed` model uses `cost_micro_cents`, a `duration` model uses `rate_per_second_micro_cents`, and a `token` model requires both `prompt_rate_per_million_micro_cents` and `completion_rate_per_million_micro_cents`. All are nonnegative integers. TOML upserts run before loading the pricing cache; restart to apply changes.
 
+When no pricing model is configured for an enabled downstream, startup logs a warning that unattributed costs will be recorded as zero. The legacy `seed-pricing` command remains available but is deprecated; use TOML for startup pricing configuration.
+
 TOML configuration is **additive, not subtractive**: registry and pricing rows absent from the file remain in SQLite. Removing an entry from TOML does not remove its pricing; manage that explicitly in SQLite while the gateway is stopped.
 
 <h2 align="center">Upgrading to v1.0.0</h2>
@@ -137,7 +139,7 @@ Before starting the upgraded gateway:
 3. Update `MCP_LENS_SERVER_NAME` if set.
 4. Update client endpoint paths from `/mcp/{old_name}` to `/mcp/{new_name}` (or use the configured MCP base path).
 
-Historical SQLite rows with non-slug names remain readable and displayed on the `/servers` dashboard page. No automatic data rename is performed. Startup fails fast if an invalid slug remains in the active configuration, with an error naming the invalid `servers.name` value and the expected slug constraint. Registry and pricing configuration is additive; historical rows are not automatically deleted.
+Historical SQLite rows with non-slug names remain readable and displayed on the `/servers` dashboard page. No automatic data rename is performed. Startup fails fast if an invalid slug remains in the active configuration, with an error such as `servers.name = "bad/name": expected a slug of 1 to 64 ASCII alphanumeric, hyphen or underscore characters, not beginning with a hyphen`. Registry and pricing configuration is additive; historical rows are not automatically deleted.
 
 <h2 align="center">Cost attribution</h2>
 
@@ -241,7 +243,7 @@ docker run --rm -p 127.0.0.1:8080:8080 \
   mcp-lens
 ```
 
-The distroless image runs as non-root, defaults to port 8080, and uses the binary's `healthcheck` command to probe its configured port at `/healthz`. Attach the container to the network containing the MCP and OTLP services. Stdio deployments must bundle their downstream executable separately - the distroless image has no shell or Python interpreter.
+The Dockerfile builds the locked gateway release binary and copies it into a distroless Debian 12 image running as non-root (UID/GID 65532), with `/data` as its working directory and persistent database location. The image defaults to port 8080 and listens on all interfaces; `MCP_LENS_PORT` is also a build argument for the exposed port. Its healthcheck runs the binary's `healthcheck` command against the running listener at `/healthz`. Use `docker exec <running-container> /usr/local/bin/mcp-lens-gateway healthcheck` to check a running container. Attach the container to the network containing the MCP and OTLP services (add `--network <network-name>` to the example). The current release workflow publishes native binary artifacts, not registry images; build this image locally. Stdio deployments must bundle their downstream executable separately - the distroless image has no shell or Python interpreter.
 
 <h2 align="center">Security</h2>
 
@@ -254,13 +256,16 @@ This single-binary gateway has no built-in authentication or TLS. Deploy behind 
 
 <h2 align="center">Known limitations</h2>
 
-- Internal LLM usage remains invisible at the MCP boundary; accurate costs require downstream annotations.
-- Trace context is extracted and injected per `tools/call`. A parent on `initialize` is not inherited by later calls; the agent must send `traceparent` on each tool call. Outbound HTTP propagation does not observe internal tool network calls.
+- Internal LLM usage remains invisible at the MCP boundary; accurate costs require downstream annotations. Token pricing without token counts yields zero-cost events with a warning; Fixed and Duration prices are approximations. USD is the only supported currency.
+- Trace context is extracted and injected per `tools/call`. A parent on `initialize` is not inherited by later calls; the agent must send `traceparent` on each tool call. HTTP W3C headers are manually injected on downstream requests, not propagated into arbitrary internal tool network calls. Sampling below 1.0 can omit local spans even when cost events are retained.
 - The `tenants` schema and default row exist, but all gateway events use `default`. Authorization, tenant-scoped trace access, and multi-tenant isolation are not implemented.
 - External parent spans are not persisted unless observed by this gateway; trace hierarchy includes locally observed spans.
 - The broker supports the initialize/session MCP lifecycle through 2025-11-25. Newer stateless discovery/subscription lifecycle and byte-for-byte unknown extension forwarding are not implemented.
 - The dashboard displays persisted observations, which may lag an in-flight tool call or pending span export.
-- Authentication, multi-tenancy, global tool discovery and continuous downstream health monitoring are not implemented. The ready endpoint reports per-server initialization probe status; an established session can subsequently fail independently.
+- Multi-server routing is single-process, not multi-tenant routing. There is no built-in authentication or TLS, global tool discovery, or continuous downstream health monitoring. Deploy behind an authenticated TLS reverse proxy.
+- The ready endpoint reports last initialization probe status; an established session can subsequently fail independently. Cleanup is bounded, but arbitrary external task cancellation can bypass an explicit probe close. The shutdown grace covers the shared drain, not a strict whole-process deadline including response cleanup and final telemetry flush.
+- Server names must be path-safe slugs; historical non-slug database records are readable but are not automatically renamed. See the upgrade instructions above.
+- Cost/trace persistence is asynchronous and best-effort on permanent sink/export errors or abrupt process termination; there is no durable outbox or exactly-once guarantee. Pricing and registry updates are additive, not subtractive.
 
 <h2 align="center">Development</h2>
 
@@ -272,7 +277,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo audit
 ```
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md) for local setup and review conventions, [`VERSIONING.md`](VERSIONING.md) for the release policy, and [`CHANGELOG.md`](CHANGELOG.md) for history.
+CI runs formatting, locked builds/tests, strict Clippy and dependency audits; Dependabot checks Cargo updates weekly. Native release builds target Linux and macOS on x86-64 and AArch64, with SHA256SUMS published alongside the binaries. See the security entries in the changelog for the SQLite and chrono dependency advisory resolutions. The final tag is created manually only after release-candidate workflow verification. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for local setup and review conventions, [`VERSIONING.md`](VERSIONING.md) for the release policy, and [`CHANGELOG.md`](CHANGELOG.md) for history.
 
 <h2 align="center">License</h2>
 
