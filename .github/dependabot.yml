@@ -8,3 +8,7 @@ updates:
       cargo-patches:
         update-types:
           - patch
+    ignore:
+      # rmcp 3.16 exposes SSE 0.2 types; remove this rule when rmcp migrates.
+      - dependency-name: sse-stream
+        versions: [">= 0.3"]
