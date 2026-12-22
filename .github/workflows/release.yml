@@ -9,7 +9,41 @@ permissions:
   contents: read
 
 jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      mode: ${{ steps.verify.outputs.mode }}
+      version: ${{ steps.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Validate tag, main ancestry and successful CI
+        id: verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          git fetch origin refs/heads/main:refs/remotes/origin/main
+          git merge-base --is-ancestor "$sha" origin/main
+          version=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "mcp-lens-gateway"))')
+          mode=$(scripts/verify-release-tag.sh "$GITHUB_REF_NAME" "$version")
+          ci=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&branch=main&event=push&per_page=100")
+          jq -e --arg sha "$sha" 'any(.[] .workflow_runs[]; .head_sha == $sha and .head_branch == "main" and .event == "push" and .conclusion == "success")' <<< "$ci"
+          if [[ "$mode" == stable ]]; then
+            candidates=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?head_sha=$sha&event=push&per_page=100")
+            jq -e --arg sha "$sha" --arg prefix "v$version-rc" 'any(.[] .workflow_runs[]; .head_sha == $sha and .event == "push" and .conclusion == "success" and (.head_branch | startswith($prefix)) and (.head_branch | ltrimstr($prefix) | test("^[0-9]+$")))' <<< "$candidates"
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: preflight
     strategy:
       fail-fast: false
       matrix:
@@ -27,30 +61,71 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: rustup show
-      - name: Verify tag matches workspace version and runner
+      - name: Build and smoke test release binary
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.preflight.outputs.version }}
         run: |
-          expected=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "mcp-lens-gateway"))')
-          [[ "$GITHUB_REF_NAME" == "v$expected" ]]
           [[ "$(rustc -vV | sed -n 's/^host: //p')" == "$TARGET" ]]
-      - name: Build release
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
           rustup target add "$TARGET"
           cargo build --locked --release --package mcp-lens-gateway --target "$TARGET"
           mkdir -p artifacts
-          cp "target/$TARGET/release/mcp-lens-gateway" "artifacts/mcp-lens-$TARGET"
+          binary="artifacts/mcp-lens-$TARGET"
+          cp "target/$TARGET/release/mcp-lens-gateway" "$binary"
+          [[ "$("$binary" --version)" == "mcp-lens-gateway $VERSION" ]]
+          "$binary" healthcheck --help
       - uses: actions/upload-artifact@v4
         with:
           name: mcp-lens-${{ matrix.target }}
           path: artifacts/mcp-lens-${{ matrix.target }}
           if-no-files-found: error
 
+  docker-publish:
+    needs: [preflight, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-docker-action@v5
+        with:
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v5
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          load: true
+          push: false
+          provenance: false
+          tags: ghcr.io/reyanshdixit/mcp-lens:${{ github.ref_name }}
+      - name: Smoke test the exact multi-platform image before publication
+        run: |
+          image="ghcr.io/reyanshdixit/mcp-lens:$GITHUB_REF_NAME"
+          scripts/docker-smoke.sh "$image" linux/amd64
+          scripts/docker-smoke.sh "$image" linux/arm64
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish the locally tested image index without rebuilding
+        env:
+          MODE: ${{ needs.preflight.outputs.mode }}
+        run: |
+          image="ghcr.io/reyanshdixit/mcp-lens:$GITHUB_REF_NAME"
+          docker push "$image"
+          if [[ "$MODE" == stable ]]; then
+            docker tag "$image" ghcr.io/reyanshdixit/mcp-lens:latest
+            docker push ghcr.io/reyanshdixit/mcp-lens:latest
+          fi
+
   release:
-    needs: build
+    needs: [preflight, build, docker-publish]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -69,7 +144,12 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "$GITHUB_REF_NAME" artifacts/*
-          --repo "$GITHUB_REPOSITORY"
-          --verify-tag --generate-notes
+          MODE: ${{ needs.preflight.outputs.mode }}
+        run: |
+          flags=()
+          if [[ "$MODE" == prerelease ]]; then
+            flags+=(--prerelease)
+          fi
+          notes="Native binary and Docker smoke verification: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh release create "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes --notes "$notes" "${flags[@]}"

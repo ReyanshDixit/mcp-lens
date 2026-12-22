@@ -46,7 +46,7 @@ pub struct Summary {
     pub requests: i64,
     pub http_errors: i64,
     pub attributed_requests: i64,
-    pub cost_microusd: i64,
+    pub cost_microusd: i128,
 }
 
 #[derive(Debug, Error)]
@@ -56,7 +56,7 @@ pub struct StorageError(#[source] pub Box<dyn std::error::Error + Send + Sync>);
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MetricsSummary {
     pub total_calls: u64,
-    pub total_cost_micro_cents: i64,
+    pub total_cost_micro_cents: i128,
     pub p95_latency_ms: u64,
     pub failure_count: u64,
     pub timeout_count: u64,

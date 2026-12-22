@@ -595,3 +595,40 @@ async fn summary_range_indicator_tracks_default_and_explicit_queries() {
         !changed.contains("<p class=\"muted\">2023-11-14 22:13:20 to 2023-11-14 22:13:30 UTC</p>")
     );
 }
+
+#[tokio::test]
+async fn overflow_inducing_costs_render_all_aggregate_sections_without_500() {
+    use mcp_lens_core::{RequestSpan, SpanStore};
+
+    let store = store().await;
+    let sink = SqliteCostSink::new(&store);
+    for (id, amount) in [
+        ("max-1", i64::MAX),
+        ("max-2", i64::MAX),
+        ("normal", 123_456_789),
+    ] {
+        sink.record(event(id, "fs", "read", CallStatus::Ok, 0, amount))
+            .await
+            .unwrap();
+        store
+            .record(&RequestSpan::finished(
+                "POST",
+                200,
+                Duration::from_millis(1),
+                Some(amount),
+            ))
+            .await
+            .unwrap();
+    }
+    let app = router(UiState { store });
+    let (status, summary) = get(&app, &range("/")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(summary.matches("$184,467,440,738.33").count(), 2);
+    assert!(summary.contains("<dd>18446744073833008403</dd>"));
+    let (status, breakdown) = get(&app, &range("/cost")).await;
+    assert_eq!(status, StatusCode::OK);
+    for section in ["By server", "By tool", "By caller"] {
+        assert!(breakdown.contains(section));
+    }
+    assert_eq!(breakdown.matches("$184,467,440,738.33").count(), 6);
+}

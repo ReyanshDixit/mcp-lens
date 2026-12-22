@@ -1,17 +1,25 @@
 use mcp_lens_core::cost::CallStatus;
 
 pub(crate) fn format_micro_cents_to_usd(micro_cents: i64) -> String {
+    format_aggregate_micro_cents_to_usd(i128::from(micro_cents))
+}
+
+fn round_nonnegative(amount: i128, divisor: i128) -> i128 {
+    amount / divisor + i128::from(amount % divisor >= divisor / 2)
+}
+
+pub(crate) fn format_aggregate_micro_cents_to_usd(micro_cents: i128) -> String {
     if micro_cents < 0 {
-        tracing::warn!(micro_cents, "negative cost encountered in dashboard");
+        tracing::warn!(%micro_cents, "negative cost encountered in dashboard");
         return "$0.0000".into();
     }
-    let amount = i128::from(micro_cents);
-    let (places, divisor, scale) = if (amount + 5_000) / 10_000 < 10_000 {
+    let amount = micro_cents;
+    let (places, divisor, scale) = if round_nonnegative(amount, 10_000) < 10_000 {
         (4, 10_000, 10_000)
     } else {
         (2, 1_000_000, 100)
     };
-    let rounded = (amount + divisor / 2) / divisor;
+    let rounded = round_nonnegative(amount, divisor);
     let whole = (rounded / scale).to_string();
     let mut grouped = String::new();
     for (index, digit) in whole.chars().enumerate() {
@@ -74,6 +82,18 @@ mod tests {
         assert_eq!(format_micro_cents_to_usd(123_456_000_000), "$1,234.56");
         assert_eq!(format_micro_cents_to_usd(5000), "$0.0001");
         assert_eq!(format_micro_cents_to_usd(i64::MAX), "$92,233,720,368.55");
+    }
+
+    #[test]
+    fn aggregate_usd_rounding_does_not_overflow_i128() {
+        assert_eq!(
+            format_aggregate_micro_cents_to_usd(18_446_744_073_833_008_403),
+            "$184,467,440,738.33"
+        );
+        assert_eq!(
+            format_aggregate_micro_cents_to_usd(i128::MAX),
+            "$1,701,411,834,604,692,317,316,873,037,158.84"
+        );
     }
 
     #[test]

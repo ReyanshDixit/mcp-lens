@@ -65,6 +65,9 @@ async fn http_mcp(
                 fixture.hanging_call_entered.store(true, Ordering::Release);
                 std::future::pending::<()>().await;
             }
+            if payload["params"]["name"] == "error" {
+                return Json(json!({"jsonrpc":"2.0","id":payload["id"],"error":{"code":-32123,"message":"original error"}})).into_response();
+            }
             assert_eq!(payload["params"]["name"], "db_query");
             assert_eq!(
                 headers["traceparent"],
@@ -931,4 +934,80 @@ async fn simultaneous_hanging_stdio_and_http_calls_share_one_shutdown_grace() {
     }
     assert_span_attribution(&store, 2).await;
     store.close().await;
+}
+
+#[tokio::test]
+async fn historical_non_slug_sqlite_server_is_rendered_on_dashboard() {
+    let _guard = STARTUP.lock().await;
+    let fixture = FixtureServer::start().await;
+    let mut gateway = GatewayProcess::start(&fixture, 30000, false).await;
+    let store = SqliteStore::open_with_max(&gateway.db, 2).await.unwrap();
+    sqlx::query(
+        "INSERT INTO server_config (name, transport, url, enabled) VALUES (?, 'http', ?, 0)",
+    )
+    .bind("legacy/path name.v0")
+    .bind("http://localhost:9000/mcp")
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let response = gateway
+        .client
+        .get(format!("{}/servers", gateway.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = response.text().await.unwrap();
+    assert!(html.contains("<td>legacy/path name.v0</td>"));
+    assert!(html.contains("http://localhost:9000/mcp"));
+    store.close().await;
+    #[cfg(unix)]
+    assert!(gateway.terminate().await.success());
+    #[cfg(not(unix))]
+    gateway.child.kill().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn json_completion_log_includes_server_for_downstream_rpc_error() {
+    let _guard = STARTUP.lock().await;
+    let fixture = FixtureServer::start().await;
+    let mut gateway = GatewayProcess::start(&fixture, 30000, false).await;
+    let session = gateway.init("/mcp/db", "db-fixture").await;
+    let result = gateway
+        .rpc("/mcp/db", &session, call_request("error"))
+        .await;
+    assert_eq!(result["error"]["code"], -32123);
+    assert_eq!(result["error"]["message"], "original error");
+    let store = gateway.wait_for_events(1).await;
+    let (events, count) = store
+        .list_cost_events("default", CostEventFilter::default(), 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(events[0].server_name, "db");
+    assert_eq!(events[0].status, CallStatus::Error);
+    assert!(gateway.terminate().await.success());
+    assert_span_attribution(&store, 1).await;
+    store.close().await;
+    let output = std::fs::read_to_string(&gateway.logs).unwrap();
+    let completions: Vec<Value> = output
+        .lines()
+        .filter(|line| line.contains("MCP HTTP request completed"))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(completions.len(), 3, "{output}");
+    for event in &completions {
+        let server = event["fields"]["server_name"]
+            .as_str()
+            .or_else(|| event["span"]["server_name"].as_str())
+            .or_else(|| {
+                event["spans"]
+                    .as_array()
+                    .and_then(|spans| spans.iter().find_map(|span| span["server_name"].as_str()))
+            });
+        assert_eq!(server, Some("db"), "{event}");
+        assert_eq!(event["fields"]["method"], "POST");
+    }
+    println!("RPC error completion JSON: {}", completions[2]);
 }

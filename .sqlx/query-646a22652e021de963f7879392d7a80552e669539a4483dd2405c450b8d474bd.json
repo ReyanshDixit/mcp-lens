@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT status, cost_microusd FROM request_spans",
+  "describe": {
+    "columns": [
+      {
+        "name": "status",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "request_spans",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "cost_microusd",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "request_spans",
+            "name": "cost_microusd"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "646a22652e021de963f7879392d7a80552e669539a4483dd2405c450b8d474bd"
+}

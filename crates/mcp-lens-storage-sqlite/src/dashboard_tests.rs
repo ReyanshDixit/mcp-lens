@@ -58,3 +58,87 @@ async fn aggregated_metrics_use_exact_range_percentile_and_unique_lookup() {
         MetricsSummary::default()
     );
 }
+
+#[tokio::test]
+async fn monetary_aggregates_preserve_exact_totals_above_i64_max() {
+    let store = SqliteStore::open(":memory:").await.unwrap();
+    let sink = SqliteCostSink::new(&store);
+    let start = 1_700_000_000_000_i64;
+    let expected = 18_446_744_073_833_008_403_i128;
+    for (index, amount) in [i64::MAX, i64::MAX, 123_456_789].into_iter().enumerate() {
+        let mut event = crate::phase4_tests::event(index);
+        event.timestamp = start + index as i64;
+        event.cost_micro_cents = amount;
+        event.pricing_model = Some(mcp_lens_core::pricing::PricingModel::Fixed {
+            cost_micro_cents: amount,
+        });
+        sink.record(event).await.unwrap();
+        store
+            .record(&RequestSpan::finished(
+                "POST",
+                if index == 2 { 500 } else { 200 },
+                Duration::from_millis(1),
+                Some(amount),
+            ))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        store
+            .metrics_summary("default", start, start + 2)
+            .await
+            .unwrap(),
+        MetricsSummary {
+            total_calls: 3,
+            total_cost_micro_cents: expected,
+            p95_latency_ms: 12,
+            failure_count: 0,
+            timeout_count: 0,
+        }
+    );
+    assert_eq!(
+        store
+            .cost_summary_by_server("default", start, start + 2)
+            .await
+            .unwrap(),
+        [("first".into(), expected)]
+    );
+    assert_eq!(
+        store
+            .cost_summary_by_tool("default", "first", start, start + 2)
+            .await
+            .unwrap(),
+        [("echo".into(), expected)]
+    );
+    assert_eq!(
+        store
+            .cost_summary_by_caller("default", start, start + 2)
+            .await
+            .unwrap(),
+        [("alice".into(), expected)]
+    );
+    assert_eq!(
+        store.summary().await.unwrap(),
+        Summary {
+            requests: 3,
+            http_errors: 1,
+            attributed_requests: 3,
+            cost_microusd: expected,
+        }
+    );
+    assert_eq!(
+        store
+            .metrics_summary("default", start, start + 1)
+            .await
+            .unwrap()
+            .total_cost_micro_cents,
+        2 * i128::from(i64::MAX)
+    );
+    assert_eq!(
+        store
+            .metrics_summary("other", start, start + 2)
+            .await
+            .unwrap(),
+        MetricsSummary::default()
+    );
+}

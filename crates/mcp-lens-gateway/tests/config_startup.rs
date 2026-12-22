@@ -276,3 +276,27 @@ async fn non_utf8_cli_argument_returns_error_without_panicking() {
     assert!(stderr.contains("CLI arguments must be valid UTF-8"));
     assert!(!stderr.contains("panicked"));
 }
+
+#[tokio::test]
+async fn native_release_cli_version_and_healthcheck_help_need_no_configuration() {
+    let directory = tempfile::tempdir().unwrap();
+    for (args, expected) in [
+        (
+            vec!["--version"],
+            concat!("mcp-lens-gateway ", env!("CARGO_PKG_VERSION")),
+        ),
+        (vec!["healthcheck", "--help"], "healthcheck"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_mcp-lens-gateway"))
+            .current_dir(directory.path())
+            .env_clear()
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8(output.stdout).unwrap().contains(expected));
+        assert!(output.stderr.is_empty());
+    }
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+}

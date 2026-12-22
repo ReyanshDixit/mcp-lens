@@ -96,16 +96,16 @@ impl RangeQuery {
     }
 }
 
-pub(super) fn sort_cost(rows: &mut [(String, i64)]) {
+pub(super) fn sort_cost(rows: &mut [(String, i128)]) {
     rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 }
 
-pub(super) fn total_cost(rows: &[(String, i64)]) -> Result<i64, UiError> {
+pub(super) fn total_cost(rows: &[(String, i128)]) -> Result<i128, UiError> {
     rows.iter()
-        .try_fold(0_i64, |sum, (_, cost)| sum.checked_add(*cost))
+        .try_fold(0_i128, |sum, (_, cost)| sum.checked_add(*cost))
         .ok_or_else(|| {
             UiError::Storage(StorageError(Box::new(std::io::Error::other(
-                "cost total exceeds i64",
+                "cost total exceeds i128",
             ))))
         })
 }

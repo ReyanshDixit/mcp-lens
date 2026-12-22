@@ -201,6 +201,7 @@ fn parse_cli(
             }
             "--config" => return Err("duplicate --config".into()),
             "--help" | "-h" => return Ok((config, Some("help".into()), Vec::new())),
+            "--version" | "-V" => return Ok((config, Some("version".into()), Vec::new())),
             "healthcheck" | "seed-pricing" if command.is_none() => command = Some(arg),
             _ if command.as_deref() == Some("seed-pricing") => {
                 rest.push(arg);
@@ -224,8 +225,12 @@ async fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Se
     let (path, command, args) = parse_cli(args)?;
     if command.as_deref() == Some("help") {
         println!(
-            "mcp-lens-gateway [--config <path>] [healthcheck | seed-pricing --server <name> --tool <tool-or-wildcard> --model '<json>']\nseed-pricing is deprecated; prefer [[pricing]] in mcp-lens.toml."
+            "mcp-lens-gateway [--version] [--config <path>] [healthcheck | seed-pricing --server <name> --tool <tool-or-wildcard> --model '<json>']\nseed-pricing is deprecated; prefer [[pricing]] in mcp-lens.toml."
         );
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
+    if command.as_deref() == Some("version") {
+        println!("mcp-lens-gateway {}", env!("CARGO_PKG_VERSION"));
         return Ok(std::process::ExitCode::SUCCESS);
     }
     let config = config::Config::load(path)?;
