@@ -1,9 +1,9 @@
 [workspace]
 members = [
-    "crates/mcp-lens-core",
-    "crates/mcp-lens-gateway",
-    "crates/mcp-lens-storage-sqlite",
-    "crates/mcp-lens-ui",
+    "crates/core",
+    "crates/gateway",
+    "crates/storage-sqlite",
+    "crates/ui",
 ]
 resolver = "3"
 
@@ -25,9 +25,9 @@ thiserror = "2"
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
-mcp-lens-core = { path = "crates/mcp-lens-core" }
-mcp-lens-storage-sqlite = { path = "crates/mcp-lens-storage-sqlite" }
-mcp-lens-ui = { path = "crates/mcp-lens-ui" }
+mcp-lens-core = { path = "crates/core" }
+mcp-lens-storage-sqlite = { path = "crates/storage-sqlite" }
+mcp-lens-ui = { path = "crates/ui" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -30,10 +30,10 @@ Set `MCP_LENS_DATABASE` to override the default `mcp-lens.sqlite` database. Set 
 ## Verify
 
 ```sh
-cargo fmt --all -- --check
-cargo build --workspace --locked
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo fmt --all --check
+cargo build --release --workspace --locked
+cargo test --all --locked
+cargo clippy --all-targets --workspace --locked -- -D warnings
 ```
 
 Licensed under Apache-2.0; see [LICENSE](LICENSE).
