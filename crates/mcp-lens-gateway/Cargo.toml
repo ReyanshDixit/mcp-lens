@@ -22,6 +22,9 @@ opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
 opentelemetry-otlp.workspace = true
 serde_json.workspace = true
+serde.workspace = true
+toml.workspace = true
+tempfile.workspace = true
 reqwest.workspace = true
 
 [dev-dependencies]
@@ -30,3 +33,4 @@ async-trait.workspace = true
 rmcp.workspace = true
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tower.workspace = true
+sqlx.workspace = true

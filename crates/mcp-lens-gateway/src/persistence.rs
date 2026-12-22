@@ -3,7 +3,6 @@ use mcp_lens_storage_sqlite::{
     SqliteCostSink, SqlitePricingConfigSource, SqliteStore, epoch_millis,
 };
 use std::{
-    path::PathBuf,
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -11,12 +10,8 @@ use tokio::{sync::watch, task::JoinHandle};
 
 type AppError = Box<dyn std::error::Error + Send + Sync>;
 
-pub async fn open_store() -> Result<Arc<SqliteStore>, AppError> {
-    let path = std::env::var_os("MCP_LENS_DB_PATH")
-        .or_else(|| std::env::var_os("MCP_LENS_DATABASE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("./mcp-lens.db"));
-    match SqliteStore::open(path).await {
+pub async fn open_store(config: &crate::config::Storage) -> Result<Arc<SqliteStore>, AppError> {
+    match SqliteStore::open_with_max(&config.db_path, config.max_connections).await {
         Ok(store) => Ok(Arc::new(store)),
         Err(error) => {
             tracing::error!(%error, "SQLite startup or migration failed");
@@ -25,6 +20,7 @@ pub async fn open_store() -> Result<Arc<SqliteStore>, AppError> {
     }
 }
 
+#[cfg(test)]
 pub async fn register_server(
     store: &SqliteStore,
     name: &str,
@@ -68,7 +64,10 @@ pub async fn cost_attributor(
     )
 }
 
-pub async fn seed_pricing(args: impl IntoIterator<Item = String>) -> Result<(), AppError> {
+pub async fn seed_pricing(
+    config: &crate::config::Storage,
+    args: impl IntoIterator<Item = String>,
+) -> Result<(), AppError> {
     let mut args = args.into_iter();
     let mut server = None;
     let mut tool = None;
@@ -88,7 +87,7 @@ pub async fn seed_pricing(args: impl IntoIterator<Item = String>) -> Result<(), 
     let server = server.ok_or("missing --server")?;
     let tool = tool.ok_or("missing --tool")?;
     let model: PricingModel = serde_json::from_str(&model.ok_or("missing --model")?)?;
-    let store = open_store().await?;
+    let store = open_store(config).await?;
     let result = store
         .seed_pricing(
             &server,
@@ -109,29 +108,11 @@ pub struct RetentionConfig {
 }
 
 impl RetentionConfig {
-    pub fn from_env() -> Result<Self, AppError> {
-        fn value(name: &str, default: u64) -> Result<u64, AppError> {
-            match std::env::var(name) {
-                Ok(value) => Ok(value.parse()?),
-                Err(std::env::VarError::NotPresent) => Ok(default),
-                Err(error) => Err(error.into()),
-            }
+    pub fn new(config: &crate::config::Storage) -> Self {
+        Self {
+            days: u64::from(config.retention_days),
+            interval: Duration::from_secs(config.retention_check_interval_secs),
         }
-        let days = value("MCP_LENS_RETENTION_DAYS", 30)?;
-        let interval = value("MCP_LENS_RETENTION_CHECK_INTERVAL_SECS", 3600)?;
-        if interval == 0
-            || i64::try_from(days)
-                .ok()
-                .and_then(|days| days.checked_mul(86_400_000))
-                .is_none()
-        {
-            return Err("invalid retention configuration".into());
-        }
-        let interval = Duration::from_secs(interval);
-        tokio::time::Instant::now()
-            .checked_add(interval)
-            .ok_or("retention interval exceeds timer range")?;
-        Ok(Self { days, interval })
     }
 
     pub fn spawn(self, store: Arc<SqliteStore>) -> Option<(watch::Sender<bool>, JoinHandle<()>)> {

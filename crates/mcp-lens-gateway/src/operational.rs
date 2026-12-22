@@ -70,32 +70,17 @@ pub(crate) fn router(state: Readiness) -> Router {
         .with_state(state)
 }
 
-pub(crate) fn init_logging() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    match std::env::var("MCP_LENS_LOG_FORMAT") {
-        Ok(format) if format == "json" => tracing_subscriber::fmt()
+pub(crate) fn init_logging(format: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if format == "json" {
+        tracing_subscriber::fmt()
             .json()
             .with_current_span(true)
             .with_span_list(true)
-            .try_init()?,
-        Ok(format) if format == "text" => tracing_subscriber::fmt().try_init()?,
-        Err(std::env::VarError::NotPresent) => tracing_subscriber::fmt().try_init()?,
-        Ok(_) => return Err("MCP_LENS_LOG_FORMAT must be text or json".into()),
-        Err(error) => return Err(error.into()),
+            .try_init()?;
+    } else {
+        tracing_subscriber::fmt().try_init()?;
     }
     Ok(())
-}
-
-pub(crate) fn shutdown_grace() -> Result<Duration, Box<dyn std::error::Error + Send + Sync>> {
-    let milliseconds = match std::env::var("MCP_LENS_SHUTDOWN_GRACE_MS") {
-        Ok(value) => value.parse::<u64>()?,
-        Err(std::env::VarError::NotPresent) => 30_000,
-        Err(error) => return Err(error.into()),
-    };
-    let grace = Duration::from_millis(milliseconds);
-    Instant::now()
-        .checked_add(grace)
-        .ok_or("shutdown grace exceeds timer range")?;
-    Ok(grace)
 }
 
 #[cfg(unix)]

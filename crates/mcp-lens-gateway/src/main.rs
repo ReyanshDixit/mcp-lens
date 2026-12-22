@@ -1,3 +1,4 @@
+mod config;
 mod operational;
 mod persistence;
 use axum::{
@@ -10,7 +11,7 @@ use axum::{
 };
 use mcp_lens_core::operations::Operations;
 use mcp_lens_core::{
-    RequestSpan, SpanStore, compute_cost_microusd,
+    RequestSpan, SpanStore,
     cost::CostAttributor,
     protocol::{BrokerConfig, Downstream},
 };
@@ -59,29 +60,6 @@ impl HttpConfig {
             port,
             bind_ip: Ipv4Addr::LOCALHOST,
         })
-    }
-
-    fn from_env() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let path = match std::env::var("MCP_LENS_PATH") {
-            Ok(value) => value,
-            Err(std::env::VarError::NotPresent) => "/mcp".into(),
-            Err(error) => return Err(error.into()),
-        };
-        let port = match std::env::var("MCP_LENS_PORT") {
-            Ok(value) => value.parse()?,
-            Err(std::env::VarError::NotPresent) => 8080,
-            Err(error) => return Err(error.into()),
-        };
-        let mut config = Self::new(path, port)?;
-        config.bind_ip = match std::env::var("MCP_LENS_BIND_ADDR") {
-            Ok(value) => match value.parse::<Ipv4Addr>()? {
-                address @ (Ipv4Addr::LOCALHOST | Ipv4Addr::UNSPECIFIED) => address,
-                _ => return Err("MCP_LENS_BIND_ADDR must be 127.0.0.1 or 0.0.0.0".into()),
-            },
-            Err(std::env::VarError::NotPresent) => Ipv4Addr::LOCALHOST,
-            Err(error) => return Err(error.into()),
-        };
-        Ok(config)
     }
 
     fn bind_address(&self) -> SocketAddrV4 {
@@ -171,82 +149,103 @@ fn build_operational_app(
         .layer(middleware::from_fn_with_state(http, local_host))
 }
 
+type Cli = (Option<std::path::PathBuf>, Option<String>, Vec<String>);
+fn parse_cli(
+    args: impl IntoIterator<Item = String>,
+) -> Result<Cli, Box<dyn std::error::Error + Send + Sync>> {
+    let mut args = args.into_iter();
+    let mut config = None;
+    let mut command = None;
+    let mut rest = Vec::new();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--config" if config.is_none() => {
+                config = Some(args.next().ok_or("missing --config path")?.into())
+            }
+            "--config" => return Err("duplicate --config".into()),
+            "--help" | "-h" => return Ok((config, Some("help".into()), Vec::new())),
+            "healthcheck" | "seed-pricing" if command.is_none() => command = Some(arg),
+            _ if command.as_deref() == Some("seed-pricing") => {
+                rest.push(arg);
+                rest.push(args.next().ok_or("missing seed-pricing option value")?);
+            }
+            _ => return Err(format!("unknown argument: {arg}").into()),
+        }
+    }
+    Ok((config, command, rest))
+}
+
 #[tokio::main]
 async fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Send + Sync>> {
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
+    let (path, command, args) = parse_cli(std::env::args().skip(1))?;
+    if command.as_deref() == Some("help") {
+        println!(
+            "mcp-lens-gateway [--config <path>] [healthcheck | seed-pricing --server <name> --tool <tool-or-wildcard> --model '<json>']\nseed-pricing is deprecated; prefer [[pricing]] in mcp-lens.toml."
+        );
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
+    let config = config::Config::load(path)?;
+    let http = config.http()?;
+    match command.as_deref() {
         Some("healthcheck") => {
-            operational::healthcheck(&HttpConfig::from_env()?).await?;
+            operational::healthcheck(&http).await?;
             return Ok(std::process::ExitCode::SUCCESS);
         }
         Some("seed-pricing") => {
-            operational::init_logging()?;
-            persistence::seed_pricing(args).await?;
+            config.validate_storage()?;
+            operational::init_logging(&config.observability.log_format)?;
+            tracing::warn!("seed-pricing is deprecated; prefer [[pricing]] in mcp-lens.toml");
+            persistence::seed_pricing(&config.storage, args).await?;
             return Ok(std::process::ExitCode::SUCCESS);
         }
-        Some(_) => return Err("unknown command".into()),
         None => {}
+        Some(_) => return Err("unknown command".into()),
     }
-    let http = HttpConfig::from_env()?;
-    operational::init_logging()?;
-    let grace = operational::shutdown_grace()?;
-    let retention = persistence::RetentionConfig::from_env()?;
-    let rate_microusd = match std::env::var("MCP_LENS_HTTP_RATE_MICROUSD") {
-        Ok(value) => Some(compute_cost_microusd(1, value.parse()?).ok_or("rate exceeds i64")?),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(error) => return Err(error.into()),
-    };
-    let downstream = match (
-        std::env::var("MCP_LENS_DOWNSTREAM_HTTP").ok(),
-        std::env::var("MCP_LENS_DOWNSTREAM_COMMAND").ok(),
-    ) {
-        (Some(url), None) => Downstream::Http { url },
-        (None, Some(program)) => Downstream::Stdio {
-            program,
-            args: serde_json::from_str(
-                &std::env::var("MCP_LENS_DOWNSTREAM_ARGS").unwrap_or_else(|_| "[]".to_owned()),
-            )?,
-        },
-        _ => {
-            return Err(
-                "Set exactly one of MCP_LENS_DOWNSTREAM_HTTP or MCP_LENS_DOWNSTREAM_COMMAND".into(),
-            );
-        }
-    };
-    let timeout_ms: u64 = std::env::var("MCP_LENS_TIMEOUT_MS")
-        .unwrap_or_else(|_| "30000".to_owned())
-        .parse()?;
-    if timeout_ms == 0 {
-        return Err("MCP_LENS_TIMEOUT_MS must be positive".into());
-    }
-    let store = persistence::open_store().await?;
-    let exporter = opentelemetry_otlp::SpanExporter::builder()
+    let server = config.active_server()?;
+    let downstream = server.downstream()?;
+    let server_name = server.name.clone();
+    config.validate_storage()?;
+    config.validate_new_database_pricing()?;
+    operational::init_logging(&config.observability.log_format)?;
+    let grace = Duration::from_millis(config.shutdown.grace_ms);
+    let retention = persistence::RetentionConfig::new(&config.storage);
+    let mut exporter = opentelemetry_otlp::SpanExporter::builder()
         .with_http()
-        .with_protocol(Protocol::HttpBinary)
-        .build()?;
+        .with_protocol(Protocol::HttpBinary);
+    if let Some(endpoint) = &config.observability.otlp_endpoint {
+        exporter = exporter.with_endpoint(endpoint);
+    }
+    let exporter = exporter.build()?;
+    let store = persistence::open_store(&config.storage).await?;
+    config.apply_registry(&store, config::now()?).await?;
     let provider = SdkTracerProvider::builder()
-        .with_sampler(opentelemetry_sdk::trace::Sampler::AlwaysOn)
+        .with_resource(
+            opentelemetry_sdk::Resource::builder()
+                .with_service_name(config.observability.service_name.clone())
+                .build(),
+        )
+        .with_sampler(if config.observability.sampling_ratio == 1.0 {
+            opentelemetry_sdk::trace::Sampler::AlwaysOn
+        } else {
+            opentelemetry_sdk::trace::Sampler::TraceIdRatioBased(
+                config.observability.sampling_ratio,
+            )
+        })
         .with_batch_exporter(exporter)
         .with_batch_exporter(mcp_lens_storage_sqlite::SqliteSpanExporter::new(&store))
         .build();
     let state = GatewayState {
         http: http.clone(),
         store: store.clone(),
-        rate_microusd,
+        rate_microusd: config.observability.http_rate_microusd,
         broker: BrokerConfig {
             downstream,
-            timeout: Duration::from_millis(timeout_ms),
+            timeout: Duration::from_millis(config.timeout.downstream_ms),
             tracer: provider.tracer("mcp-lens"),
         },
     };
-    let server_name = match std::env::var("MCP_LENS_SERVER_NAME") {
-        Ok(name) if !name.trim().is_empty() => name,
-        Ok(_) => return Err("MCP_LENS_SERVER_NAME must not be empty".into()),
-        Err(std::env::VarError::NotPresent) => "downstream".into(),
-        Err(error) => return Err(error.into()),
-    };
-    persistence::register_server(&store, &server_name, &state.broker.downstream).await?;
     let cost = persistence::cost_attributor(&store, server_name).await?;
+    config.log();
     let operations = Operations::default();
     let app = build_operational_app(state, cost.clone(), operations.clone());
     let listener = tokio::net::TcpListener::bind(http.bind_address()).await?;
@@ -283,3 +282,6 @@ mod persistence_tests;
 
 #[cfg(test)]
 mod ui_tests;
+
+#[cfg(test)]
+mod config_tests;

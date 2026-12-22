@@ -1,0 +1,62 @@
+# Copy to mcp-lens.toml and adjust the command, arguments, URLs, and prices.
+# File selection: --config <path> > MCP_LENS_CONFIG > ./mcp-lens.toml.
+# Values: environment variables > this file > compiled defaults.
+# The legacy downstream environment variables select the active server instead of TOML.
+# Registry and pricing entries are additive: omitted database rows are preserved.
+
+[listener]
+host = "127.0.0.1" # MCP_LENS_HOST; legacy MCP_LENS_BIND_ADDR, or 0.0.0.0 behind authenticated ingress
+port = 8080 # MCP_LENS_PORT
+mcp_path = "/mcp" # MCP_LENS_PATH; cannot overlap dashboard or health/metrics routes
+
+[storage]
+db_path = "./mcp-lens.db" # MCP_LENS_DB_PATH; legacy MCP_LENS_DATABASE; :memory: for tests
+max_connections = 8 # MCP_LENS_SQLITE_MAX_CONNECTIONS
+retention_days = 30 # MCP_LENS_RETENTION_DAYS; 0 disables pruning
+retention_check_interval_secs = 3600 # MCP_LENS_RETENTION_CHECK_INTERVAL_SECS
+
+[observability]
+otlp_endpoint = "http://127.0.0.1:4318/v1/traces" # Optional exact URL; OTEL_EXPORTER_OTLP_TRACES_ENDPOINT or OTEL_EXPORTER_OTLP_ENDPOINT overrides
+service_name = "mcp-lens" # MCP_LENS_SERVICE_NAME or OTEL_SERVICE_NAME
+sampling_ratio = 1.0 # MCP_LENS_SAMPLING_RATIO; 1.0 retains all tool spans
+log_format = "pretty" # MCP_LENS_LOG_FORMAT; json or pretty (legacy env text accepted)
+# http_rate_microusd = 0 # Optional legacy HTTP request cost, MCP_LENS_HTTP_RATE_MICROUSD; omitted means unknown
+
+[shutdown]
+grace_ms = 30000 # MCP_LENS_SHUTDOWN_GRACE_MS; positive
+
+[timeout]
+downstream_ms = 30000 # MCP_LENS_TIMEOUT_MS; positive
+
+# Only one downstream can be active on the existing transparent broker.
+# This local fixture runs from a source checkout; replace it for production.
+[[servers]]
+name = "local-tools" # Unique registry and cost label
+transport = "stdio" # Spawn the configured child process
+command = "python3" # Executable on PATH (or an absolute path)
+args = ["crates/mcp-lens-gateway/tests/fixtures/cost_stdio.py"] # Optional child arguments
+enabled = true # Select this downstream for the gateway
+
+[[servers]]
+name = "remote-tools" # Separate registered downstream
+transport = "http" # Streamable HTTP client transport
+url = "http://127.0.0.1:9000/mcp" # Absolute MCP endpoint
+enabled = false # Set true and disable local-tools to select this server.
+
+# USD micro-cents: 100,000,000 per USD.
+[[pricing]]
+server = "local-tools" # References a registered server
+model = "fixed" # A flat per-call charge
+cost_micro_cents = 100000 # $0.001 per call; server-wide default (tool omitted)
+
+[[pricing]]
+server = "local-tools" # References a registered server
+tool = "completion" # Optional exact tool name; overrides server default
+model = "token" # Bill annotated prompt and completion tokens
+prompt_rate_per_million_micro_cents = 300000000 # $3/M prompt tokens
+completion_rate_per_million_micro_cents = 1500000000 # $15/M completion tokens
+
+[[pricing]]
+server = "remote-tools" # References a registered server
+model = "duration" # Bill measured call duration
+rate_per_second_micro_cents = 5000000 # $0.05/second

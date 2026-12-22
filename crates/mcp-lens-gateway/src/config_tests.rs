@@ -1,0 +1,392 @@
+use super::config::Config;
+use mcp_lens_core::{cost::PricingConfigSource, pricing::PricingModel};
+use mcp_lens_storage_sqlite::{ServerConfig, SqlitePricingConfigSource, SqliteStore};
+use std::path::Path;
+
+const EXAMPLE: &str = include_str!("../../../mcp-lens.example.toml");
+
+fn parse(value: &str) -> Config {
+    toml::from_str(value).unwrap()
+}
+
+#[test]
+fn example_parses_all_sections_and_pricing_variants() {
+    let config = parse(EXAMPLE);
+    config.validate().unwrap();
+    assert_eq!(
+        parse("[observability]\nhttp_rate_microusd=42")
+            .observability
+            .http_rate_microusd,
+        Some(42)
+    );
+    assert_eq!(config.listener.port, 8080);
+    assert_eq!(config.storage.max_connections, 8);
+    assert_eq!(config.storage.retention_days, 30);
+    assert_eq!(config.observability.sampling_ratio, 1.0);
+    assert_eq!(config.observability.service_name, "mcp-lens");
+    assert_eq!(config.shutdown.grace_ms, 30000);
+    assert_eq!(config.timeout.downstream_ms, 30000);
+    assert_eq!(config.servers.len(), 2);
+    assert_eq!(config.active_server().unwrap().name, "local-tools");
+    assert_eq!(
+        config.pricing[0].model().unwrap(),
+        PricingModel::Fixed {
+            cost_micro_cents: 100000
+        }
+    );
+    assert_eq!(
+        config.pricing[1].model().unwrap(),
+        PricingModel::Token {
+            prompt_rate_per_million_micro_cents: 300000000,
+            completion_rate_per_million_micro_cents: 1500000000
+        }
+    );
+    assert_eq!(
+        config.pricing[2].model().unwrap(),
+        PricingModel::Duration {
+            rate_per_second_micro_cents: 5000000
+        }
+    );
+}
+
+#[test]
+fn unknown_keys_and_out_of_range_types_fail() {
+    for (value, key) in [
+        ("[unknown]\nx=1", "unknown"),
+        ("[listener]\nprot=8080", "prot"),
+        ("[storage]\nunknown=1", "unknown"),
+        ("[observability]\nunknown=1", "unknown"),
+        ("[shutdown]\nunknown=1", "unknown"),
+        ("[timeout]\nunknown=1", "unknown"),
+        (
+            "[[servers]]\nname='s'\ntransport='http'\nunknown=1",
+            "unknown",
+        ),
+        (
+            "[[pricing]]\nserver='s'\nmodel='fixed'\nunknown=1",
+            "unknown",
+        ),
+        ("[listener]\nport=65536", "65536"),
+        ("[storage]\nretention_days=-1", "-1"),
+    ] {
+        let error = toml::from_str::<Config>(value).unwrap_err().to_string();
+        assert!(error.contains(key), "{error}");
+    }
+}
+
+#[test]
+fn validation_names_invalid_fields() {
+    for (source, expected) in [
+        ("[listener]\nport=0", "listener.port"),
+        ("[listener]\nmcp_path='/calls/id'", "listener.mcp_path"),
+        ("[listener]\nmcp_path='/metrics'", "listener.mcp_path"),
+        ("[listener]\nhost='8.8.8.8'", "listener.host"),
+        (
+            "[[servers]]\nname='s'\ntransport='stdio'",
+            "servers[s].command",
+        ),
+        ("[[servers]]\nname='s'\ntransport='http'", "servers[s].url"),
+        (
+            "[[servers]]\nname='s'\ntransport='http'\nurl='not a URL'",
+            "servers[s].url",
+        ),
+        (
+            "[[servers]]\nname='s'\ntransport='http'\nurl='http://localhost'\ncommand='python'",
+            "servers[s].command/args",
+        ),
+        (
+            "[[servers]]\nname='s'\ntransport='stdio'\ncommand='python'\nurl='http://localhost'",
+            "servers[s].url",
+        ),
+        (
+            "[[servers]]\nname='s'\ntransport='tcp'",
+            "servers[s].transport",
+        ),
+        (
+            "[[servers]]\nname='s'\ntransport='stdio'\ncommand='python'\n[[servers]]\nname='s'\ntransport='http'\nurl='http://localhost'",
+            "servers.name",
+        ),
+        (
+            "[[servers]]\nname='a'\ntransport='stdio'\ncommand='python'\n[[servers]]\nname='b'\ntransport='http'\nurl='http://localhost'",
+            "servers.enabled",
+        ),
+        (
+            "[[pricing]]\nserver='s'\nmodel='fixed'\ncost_micro_cents=-1",
+            "cost_micro_cents",
+        ),
+        (
+            "[[pricing]]\nserver='s'\nmodel='token'\nprompt_rate_per_million_micro_cents=1",
+            "completion_rate_per_million_micro_cents",
+        ),
+        (
+            "[[pricing]]\nserver='s'\nmodel='duration'\nrate_per_second_micro_cents=-1",
+            "rate_per_second_micro_cents",
+        ),
+        ("[[pricing]]\nserver='s'\nmodel='wat'", "pricing.model"),
+        ("[observability]\nsampling_ratio=1.1", "sampling_ratio"),
+        ("[observability]\nsampling_ratio=nan", "sampling_ratio"),
+        ("[observability]\nlog_format='text'", "log_format"),
+        (
+            "[observability]\nhttp_rate_microusd=-1",
+            "observability.http_rate_microusd",
+        ),
+        ("[shutdown]\ngrace_ms=0", "shutdown.grace_ms"),
+        ("[timeout]\ndownstream_ms=0", "timeout.downstream_ms"),
+        ("[storage]\nmax_connections=0", "max_connections"),
+        (
+            "[storage]\nretention_check_interval_secs=0",
+            "retention_check_interval_secs",
+        ),
+    ] {
+        let error = parse(source).validate().unwrap_err().to_string();
+        assert!(error.contains(expected), "expected {expected}: {error}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.storage.db_path = dir.path().join("missing/x.db").display().to_string();
+    assert!(
+        config
+            .validate_storage()
+            .unwrap_err()
+            .to_string()
+            .contains("writable parent")
+    );
+    config.storage.db_path = ":memory:".into();
+    config.validate_storage().unwrap();
+}
+
+#[test]
+fn loading_flow_and_cli_precedence() {
+    let directory = tempfile::tempdir().unwrap();
+    let default = directory.path().join("mcp-lens.toml");
+    let selected = directory.path().join("selected.toml");
+    let cli = directory.path().join("cli.toml");
+    let load = |path: Option<_>, variables: &[(&str, &str)]| {
+        Config::load_with(path, &default, |name| {
+            Ok(variables
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned()))
+        })
+    };
+    let defaults = load(None, &[]).unwrap();
+    assert_eq!(defaults.listener.port, 8080);
+    assert_eq!(defaults.storage.retention_days, 30);
+    assert!(defaults.file.is_none());
+    assert_eq!(
+        load(None, &[("MCP_LENS_PORT", "8088")])
+            .unwrap()
+            .listener
+            .port,
+        8088
+    );
+    std::fs::write(
+        &default,
+        "[listener]\nport=9000\n[storage]\nretention_days=0",
+    )
+    .unwrap();
+    assert_eq!(load(None, &[]).unwrap().listener.port, 9000);
+    assert_eq!(load(None, &[]).unwrap().storage.retention_days, 0);
+    assert_eq!(
+        load(None, &[("MCP_LENS_PORT", "8088")])
+            .unwrap()
+            .listener
+            .port,
+        8088
+    );
+    std::fs::write(&selected, "[listener]\nport=9001").unwrap();
+    std::fs::write(&cli, "[listener]\nport=9002").unwrap();
+    let env = [("MCP_LENS_CONFIG", selected.to_str().unwrap())];
+    assert_eq!(load(None, &env).unwrap().listener.port, 9001);
+    assert_eq!(load(Some(cli.clone()), &env).unwrap().listener.port, 9002);
+    assert!(load(Some(directory.path().join("absent.toml")), &[]).is_err());
+    assert_eq!(
+        super::parse_cli(["--config", "a.toml", "healthcheck"].map(str::to_owned))
+            .unwrap()
+            .0
+            .unwrap(),
+        Path::new("a.toml")
+    );
+}
+
+#[test]
+fn environment_scalar_overrides_and_legacy_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, EXAMPLE).unwrap();
+    let env = [
+        ("MCP_LENS_HOST", "0.0.0.0"),
+        ("MCP_LENS_BIND_ADDR", "127.0.0.1"),
+        ("MCP_LENS_PORT", "9876"),
+        ("MCP_LENS_PATH", "/rpc"),
+        ("MCP_LENS_DATABASE", "old.db"),
+        ("MCP_LENS_DB_PATH", ":memory:"),
+        ("MCP_LENS_SQLITE_MAX_CONNECTIONS", "2"),
+        ("MCP_LENS_RETENTION_DAYS", "3"),
+        ("MCP_LENS_RETENTION_CHECK_INTERVAL_SECS", "4"),
+        ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:1234"),
+        (
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+            "http://localhost:1235/traces",
+        ),
+        ("OTEL_SERVICE_NAME", "old"),
+        ("MCP_LENS_SERVICE_NAME", "custom"),
+        ("MCP_LENS_SAMPLING_RATIO", "0.5"),
+        ("MCP_LENS_LOG_FORMAT", "text"),
+        ("MCP_LENS_SHUTDOWN_GRACE_MS", "5"),
+        ("MCP_LENS_TIMEOUT_MS", "6"),
+        ("MCP_LENS_DOWNSTREAM_HTTP", "http://localhost:9000/mcp"),
+        ("MCP_LENS_SERVER_NAME", "legacy"),
+        ("MCP_LENS_HTTP_RATE_MICROUSD", "7"),
+    ];
+    let config = Config::load_with(Some(path), Path::new("unused"), |key| {
+        Ok(env
+            .iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, v)| (*v).to_owned()))
+    })
+    .unwrap();
+    assert_eq!(config.listener.host, "0.0.0.0");
+    assert_eq!(config.listener.port, 9876);
+    assert_eq!(config.listener.mcp_path, "/rpc");
+    assert_eq!(config.storage.db_path, ":memory:");
+    assert_eq!(config.storage.max_connections, 2);
+    assert_eq!(config.storage.retention_days, 3);
+    assert_eq!(config.storage.retention_check_interval_secs, 4);
+    assert_eq!(
+        config.observability.otlp_endpoint.as_deref(),
+        Some("http://localhost:1235/traces")
+    );
+    assert_eq!(config.observability.service_name, "custom");
+    assert_eq!(config.observability.sampling_ratio, 0.5);
+    assert_eq!(config.observability.log_format, "pretty");
+    assert_eq!(config.shutdown.grace_ms, 5);
+    assert_eq!(config.timeout.downstream_ms, 6);
+    assert_eq!(config.active_server().unwrap().name, "legacy");
+    assert_eq!(config.observability.http_rate_microusd, Some(7));
+    assert_eq!(config.servers.len(), 2);
+}
+
+#[tokio::test]
+async fn registry_and_pricing_upsert_preserve_existing_rows_and_default_id() {
+    let store = SqliteStore::open_with_max(":memory:", 2).await.unwrap();
+    store
+        .register_server(&ServerConfig {
+            name: "historical".into(),
+            transport: "http".into(),
+            command: None,
+            args_json: None,
+            url: Some("http://localhost".into()),
+            pricing_model_id: None,
+            enabled: false,
+        })
+        .await
+        .unwrap();
+    let historical = PricingModel::Fixed {
+        cost_micro_cents: 10,
+    };
+    store
+        .seed_pricing("historical", None, &historical, 100)
+        .await
+        .unwrap();
+    let config = parse(EXAMPLE);
+    config.apply_registry(&store, 200).await.unwrap();
+    let before = store.list_servers().await.unwrap();
+    assert_eq!(before.len(), 3);
+    assert!(before.iter().any(|s| s.name == "historical"));
+    assert!(
+        !before
+            .iter()
+            .find(|s| s.name == "remote-tools")
+            .unwrap()
+            .enabled
+    );
+    let id = before
+        .iter()
+        .find(|s| s.name == "local-tools")
+        .unwrap()
+        .pricing_model_id
+        .clone()
+        .unwrap();
+    let source = SqlitePricingConfigSource::load(&store).await.unwrap();
+    assert_eq!(
+        source.resolve("historical").await.unwrap(),
+        Some(historical)
+    );
+    assert_eq!(
+        source.resolve("local-tools").await.unwrap(),
+        Some(config.pricing[0].model().unwrap())
+    );
+    assert_eq!(
+        source
+            .resolve_tool("local-tools", "completion")
+            .await
+            .unwrap(),
+        Some(config.pricing[1].model().unwrap())
+    );
+    assert_eq!(
+        source.resolve("remote-tools").await.unwrap(),
+        Some(config.pricing[2].model().unwrap())
+    );
+    let updated = parse(&EXAMPLE.replace("cost_micro_cents = 100000", "cost_micro_cents = 900"));
+    updated.apply_registry(&store, 300).await.unwrap();
+    let current = store.list_servers().await.unwrap();
+    assert_eq!(
+        current
+            .iter()
+            .find(|s| s.name == "local-tools")
+            .unwrap()
+            .pricing_model_id
+            .as_deref(),
+        Some(id.as_str())
+    );
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pricing_models WHERE server_name = ? AND tool_name IS NULL",
+    )
+    .bind("local-tools")
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+    source.refresh().await.unwrap();
+    assert_eq!(
+        source.resolve("local-tools").await.unwrap(),
+        Some(PricingModel::Fixed {
+            cost_micro_cents: 900
+        })
+    );
+    assert_eq!(
+        source.resolve("historical").await.unwrap(),
+        Some(PricingModel::Fixed {
+            cost_micro_cents: 10
+        })
+    );
+    let historical_update =
+        parse("[[pricing]]\nserver='historical'\nmodel='fixed'\ncost_micro_cents=11");
+    historical_update.apply_registry(&store, 350).await.unwrap();
+    source.refresh().await.unwrap();
+    assert_eq!(
+        source.resolve("historical").await.unwrap(),
+        Some(PricingModel::Fixed {
+            cost_micro_cents: 11
+        })
+    );
+    let mut unknown = parse("[[pricing]]\nserver='typo'\nmodel='fixed'\ncost_micro_cents=1");
+    assert!(
+        unknown
+            .apply_registry(&store, 400)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("pricing.server = \"typo\"")
+    );
+    assert_eq!(store.list_servers().await.unwrap(), current);
+    unknown.storage.db_path = ":memory:".into();
+    assert!(
+        unknown
+            .validate_new_database_pricing()
+            .unwrap_err()
+            .to_string()
+            .contains("pricing.server")
+    );
+}

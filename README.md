@@ -4,7 +4,7 @@ Self-hosted MCP observability and cost attribution in a single Rust binary.
 
 ## Phase 1
 
-mcp-lens is a self-hosted MCP gateway with SQLite-backed tool-call observability, integer micro-cent cost attribution, OpenTelemetry spans, and a server-rendered dashboard. Phase 5 displays the durable Phase 4 records on the same HTTP listener as the broker.
+mcp-lens is a self-hosted MCP gateway with SQLite-backed tool-call observability, integer micro-cent cost attribution, OpenTelemetry spans, and a server-rendered dashboard. Phase 5 displays the durable Phase 4 records on the same HTTP listener as the broker. Phase 6 adds TOML configuration for startup.
 
 | Crate | Responsibility |
 | --- | --- |
@@ -16,14 +16,15 @@ mcp-lens is a self-hosted MCP gateway with SQLite-backed tool-call observability
 ## Run locally
 
 ```sh
-cargo run --locked -p mcp-lens-gateway
+cp mcp-lens.example.toml mcp-lens.toml
+cargo run --locked -p mcp-lens-gateway -- --config mcp-lens.toml
 ```
 
 - Dashboard: http://127.0.0.1:8080/
 - MCP endpoint: http://127.0.0.1:8080/mcp
 - Liveness: http://127.0.0.1:8080/health
 
-The gateway binds exclusively to loopback. Do not expose it through a reverse proxy without authentication and appropriate origin controls.
+The gateway binds to loopback by default. Do not expose it through a reverse proxy without authentication and appropriate origin controls.
 
 Set `MCP_LENS_DB_PATH` to override the default `./mcp-lens.db` database. The earlier `MCP_LENS_DATABASE` variable remains a compatibility fallback. To upgrade a legacy default-path installation, explicitly point at its existing `mcp-lens.sqlite` file. Set `MCP_LENS_HTTP_RATE_MICROUSD` to a nonnegative integer to attribute a fixed amount to each completed MCP HTTP request. Without it, cost is unknown. The Phase 1 HTTP request telemetry does not persist request headers, bodies or tool arguments. HTTP timing measures response creation, not completion of an SSE stream.
 
@@ -181,35 +182,83 @@ delivery or extend the downstream timeout.
 
 ## Production deployment
 
-The executable uses a single listener and a single configured downstream.
-Set one of the downstream variables and supply its arguments or URL as
-described below. Other operational variables have the indicated defaults;
-set them explicitly if you need different deployment values.
+### Configuration
 
-| Environment variable | Default / purpose |
-| --- | --- |
-| `MCP_LENS_PATH` | `/mcp`; static MCP route, not a dashboard or operational endpoint |
-| `MCP_LENS_PORT` | `8080`; TCP listener port |
-| `MCP_LENS_BIND_ADDR` | `127.0.0.1`; explicitly set `0.0.0.0` for container networking only behind an authenticated ingress |
-| `MCP_LENS_TIMEOUT_MS` | `30000`; downstream request deadline |
-| `MCP_LENS_LOG_FORMAT` | `text`; set `json` for timestamp, level, target, message and current-span trace_id/span_id when active |
-| `MCP_LENS_SHUTDOWN_GRACE_MS` | `30000`; zero is immediate cancellation |
-| `MCP_LENS_DOWNSTREAM_HTTP` | Required for HTTP downstream, e.g. `http://mcp-server:9000/mcp` |
-| `MCP_LENS_DOWNSTREAM_COMMAND` | Required for stdio downstream instead of HTTP |
-| `MCP_LENS_DOWNSTREAM_ARGS` | JSON array, defaults to `[]` |
-| `MCP_LENS_SERVER_NAME` | `downstream`; name for cost and metric labels |
-| `MCP_LENS_DB_PATH` | `./mcp-lens.db`; SQLite database path; `:memory:` is testing only |
-| `MCP_LENS_SQLITE_MAX_CONNECTIONS` | `8`; positive pool size |
-| `MCP_LENS_RETENTION_DAYS` | `30`; 0 disables retention |
-| `MCP_LENS_RETENTION_CHECK_INTERVAL_SECS` | `3600`; positive interval |
-| `MCP_LENS_DATABASE` | Legacy database path alias, ignored when MCP_LENS_DB_PATH is set |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP HTTP collector base URL, normally `http://127.0.0.1:4318` |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Optional exact trace exporter URL, normally ending in `/v1/traces` |
-| `OTEL_EXPORTER_OTLP_HEADERS` | Optional OTLP collector credentials; protect them like other secrets |
+Copy [mcp-lens.example.toml](mcp-lens.example.toml) to `mcp-lens.toml`, then
+adjust the server command or URL and pricing. The example enables a runnable
+stdio fixture from a source checkout; its HTTP example is disabled by default.
+Paths are relative to the process working directory, not the config file.
 
-The executable loads the pricing cache before opening the listener and logs
-a startup WARN for an unpriced configured server. Valid explicit annotations
-still win. Full registry configuration and authentication belong to later phases.
+File selection: `--config <path>` > `MCP_LENS_CONFIG` >
+`./mcp-lens.toml` if present. A missing explicitly selected file is an error;
+if the implicit file is absent, the gateway uses defaults and environment.
+Value precedence is environment > TOML > compiled default, so production
+deployment variables can override checked-in configuration without editing it.
+Unknown sections and keys, wrong types, unsafe paths, invalid ranges and invalid
+server/model combinations stop startup. TOML syntax itself must be valid even
+when a field is overridden. Explicit database paths must have a writable parent.
+Unknown pricing references are rejected before opening a new or in-memory database. References to an existing database server must be checked after opening that database and running migrations, but before registry writes or listener binding.
+
+| TOML key | Environment override (highest priority first) | Default / purpose |
+| --- | --- | --- |
+| `listener.host` | `MCP_LENS_HOST`, `MCP_LENS_BIND_ADDR` | `127.0.0.1`; `0.0.0.0` also allowed behind authenticated ingress |
+| `listener.port` | `MCP_LENS_PORT` | `8080`; 1-65535 |
+| `listener.mcp_path` | `MCP_LENS_PATH` | `/mcp`; static route, not a dashboard or operational endpoint |
+| `storage.db_path` | `MCP_LENS_DB_PATH`, `MCP_LENS_DATABASE` | `./mcp-lens.db`; `:memory:` is testing only |
+| `storage.max_connections` | `MCP_LENS_SQLITE_MAX_CONNECTIONS` | `8`; positive |
+| `storage.retention_days` | `MCP_LENS_RETENTION_DAYS` | `30`; 0 disables retention |
+| `storage.retention_check_interval_secs` | `MCP_LENS_RETENTION_CHECK_INTERVAL_SECS` | `3600`; positive |
+| `observability.otlp_endpoint` | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_ENDPOINT` | Optional exact trace URL; SDK default `http://127.0.0.1:4318/v1/traces`; generic env URL gets `/v1/traces` appended |
+| `observability.service_name` | `MCP_LENS_SERVICE_NAME`, `OTEL_SERVICE_NAME` | `mcp-lens` |
+| `observability.sampling_ratio` | `MCP_LENS_SAMPLING_RATIO` | `1.0`; finite ratio 0-1 |
+| `observability.log_format` | `MCP_LENS_LOG_FORMAT` | `pretty` (existing text formatter) or `json`; legacy env `text` accepted |
+| `observability.http_rate_microusd` | `MCP_LENS_HTTP_RATE_MICROUSD` | Optional nonnegative legacy HTTP request cost (separate from tool pricing) |
+| `shutdown.grace_ms` | `MCP_LENS_SHUTDOWN_GRACE_MS` | `30000`; must be positive in Phase 6 (zero formerly meant immediate cancellation) |
+| `timeout.downstream_ms` | `MCP_LENS_TIMEOUT_MS` | `30000`; positive |
+
+The standard OTLP exporter environment, including `OTEL_EXPORTER_OTLP_HEADERS`,
+remains supported. Protect credentials and do not embed them in URL paths or
+commands. Effective configuration is logged at INFO with URL credentials and
+query strings removed, child argument values omitted, and exporter headers
+never logged. Sampling below 1 intentionally reduces retained spans (including
+SQLite trace metadata); cost events continue to be attributed independently.
+
+Each `[[servers]]` entry has a unique nonempty name, transport `stdio` or
+`http`, and optional `enabled` (default true). Stdio requires a command and
+accepts an optional string array of arguments; HTTP requires an absolute HTTP(S)
+URL. The original transparent broker routes to exactly one downstream per
+gateway process: enable one TOML server, leaving other registry entries disabled.
+Multiple enabled TOML servers without a legacy transport override are rejected;
+there is no tool-name multiplexing or multi-server session routing. Historical
+database registry rows are displayed but do not select the active downstream.
+
+Environment-only deployments still work. Set exactly one of
+`MCP_LENS_DOWNSTREAM_HTTP` or `MCP_LENS_DOWNSTREAM_COMMAND`; the latter
+accepts `MCP_LENS_DOWNSTREAM_ARGS` as a JSON array (default `[]`).
+`MCP_LENS_SERVER_NAME` defaults to `downstream`. These legacy variables
+select one active downstream instead of the TOML selection; all TOML registry
+rows are still upserted and a same-named legacy row takes precedence. Without a
+legacy transport, a server name override applies to the selected TOML server,
+so configure pricing for that effective name. No new array-valued environment
+override is introduced. The legacy `MCP_LENS_HTTP_RATE_MICROUSD` is retained for
+the separate Phase 1 HTTP request metric.
+
+Each `[[pricing]]` entry identifies a server and optionally a tool (omitted
+means the server-wide default). A fixed model uses `cost_micro_cents`, a
+duration model uses `rate_per_second_micro_cents`, and a token model requires
+both `prompt_rate_per_million_micro_cents` and
+`completion_rate_per_million_micro_cents`. All are nonnegative integers.
+Explicit response cost annotations still win. TOML upserts run before loading
+the pricing cache; restart to apply changes. The actual existing schema has
+a unique partial index on server name where tool name IS NULL, so the same
+transactional upsert updates a server default in place without duplication.
+
+TOML configuration is **additive, not subtractive**. Registry and pricing rows
+absent from the file remain in SQLite. Existing pricing rows remain active in
+the cache; removing an entry from TOML does not remove its pricing from the
+database. To discontinue a row, manage it explicitly in SQLite while the
+gateway is stopped. A startup warning identifies the active server when it has
+no configured pricing model. Authentication is not built in.
 
 ### Durable SQLite storage and retention
 
@@ -237,7 +286,7 @@ UTC timestamp. Set days to 0 for unlimited retention and manage disk usage
 yourself. Deletion makes SQLite pages reusable but does not automatically
 shrink the database file. Pricing and tenant rows are not pruned.
 
-### Seed pricing (Phase 4 development stopgap)
+### Deprecated seed pricing CLI
 
 ```sh
 MCP_LENS_DB_PATH=./mcp-lens.db cargo run --locked -p mcp-lens-gateway -- \
@@ -246,12 +295,10 @@ MCP_LENS_DB_PATH=./mcp-lens.db cargo run --locked -p mcp-lens-gateway -- \
   seed-pricing --server downstream --tool search --model '{"Token":{"prompt_rate_per_million_micro_cents":300000000,"completion_rate_per_million_micro_cents":1500000000}}'
 ```
 
-Use `{"Duration":{"rate_per_second_micro_cents":5000000}}` for duration
+Prefer `[[pricing]]` in TOML. The compatibility command is deprecated but remains functional. Use `{"Duration":{"rate_per_second_micro_cents":5000000}}` for duration
 pricing. Quote the wildcard; it represents the unique server default. Re-seeding
 updates the same row. Seed before starting (or restart afterwards); the cache
-has an explicit refresh API but no admin endpoint in Phase 4. The environment
-still selects a single downstream; startup records its metadata in
-`server_config`. Phase 6 will supersede seeding with TOML loading.
+has an explicit refresh API but no admin endpoint. Startup TOML entries supersede matching seeded rows; unrelated seeded rows are preserved.
 
 The dashboard read APIs use `SqliteStore` for paginated cost events and count,
 inclusive timestamp range summaries by server/tool/caller, recent spans and
@@ -374,8 +421,7 @@ may arrive at slightly different times.
 - The dashboard displays persisted observations, which may lag an in-flight
   tool call or pending span export. Trace filtering uses persisted cost rows,
   independently of span export timing; detail trees contain locally stored
-  spans only. Registry configuration,
-  authentication and multi-tenancy belong to later phases. Readiness checks
+  spans only. Multi-server routing, authentication and multi-tenancy belong to later phases. Readiness checks
   the loaded registry, not live downstream availability.
 
 ## Verify
