@@ -87,6 +87,7 @@ pub struct SqliteSpanExporter {
 }
 
 impl SqliteSpanExporter {
+    /// Construct inside a Tokio runtime; the gateway does so in its async main.
     pub fn new(store: &SqliteStore) -> Self {
         Self {
             store: store.clone(),

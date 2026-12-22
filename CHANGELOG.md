@@ -4,14 +4,24 @@ All notable changes to mcp-lens will be documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-Historical 0.1.0 through 0.4.0 entries describe the merged phase milestones,
-not retroactively published tags or releases. The 0.5.0 entry describes the
-Phase 5 implementation; a release is published only by tagging the matching version.
+Historical 0.1.0 through 0.5.0 entries describe merged milestones, not
+retroactively published tags or releases. The original pre-1.0 policy mapped
+minor versions to project phases, but Phases 6-8 were completed while the
+workspace remained at 0.5.0. The jump to 1.0.0 consolidates that work without
+inventing 0.6.0, 0.7.0, or 0.8.0 releases. A release is published only by tagging
+the matching version.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-22
+
 ### Added
 
+- Session-aware MCP Streamable HTTP broker with stdio and Streamable HTTP downstreams, capability negotiation, unchanged JSON-RPC errors, and configurable call timeouts.
+- Per-tool-call OpenTelemetry spans, W3C trace context propagation, and correlated cost events.
+- Token, Fixed, and Duration pricing in integer USD micro-cents, downstream annotation precedence, and caller attribution.
+- SQLite persistence for spans, cost events, server registry and pricing, with migrations, transactional writes, retention and cached pricing lookup.
+- Server-rendered dashboard with summary, filtered and paginated calls, trace details, server configuration, and cost breakdowns.
 - Multi-server MCP path routing, isolated sessions, per-server readiness and shared shutdown deadline.
 - TOML configuration, environment precedence, validated SQLite registry/pricing upserts, and example configuration.
 - Operational HTTP health, readiness, and Prometheus metrics endpoints.

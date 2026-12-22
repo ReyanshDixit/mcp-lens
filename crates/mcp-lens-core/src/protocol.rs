@@ -118,6 +118,7 @@ impl DownstreamSession {
             }
             Downstream::Http { url } => {
                 let client = reqwest::Client::builder()
+                    .connect_timeout(config.timeout)
                     .redirect(reqwest::redirect::Policy::none())
                     .build()
                     .map_err(|_| transport_error())?;
@@ -385,6 +386,23 @@ impl LensServer {
                 None => Err(ErrorData::invalid_request("Session not initialized", None)),
             }
         }}.instrument(log_span.clone()).await;
+        let result = match result {
+            Ok(response)
+                if cost_call.is_some()
+                    && !matches!(
+                        response,
+                        ServerResult::CallToolResult(_)
+                            | ServerResult::InputRequiredResult(_)
+                            | ServerResult::CreateTaskResult(_)
+                    ) =>
+            {
+                Err(ErrorData::internal_error(
+                    "Unexpected downstream tool result",
+                    None,
+                ))
+            }
+            result => result,
+        };
         if let Some(span) = trace {
             let (start, end) = span.finish(&result);
             if let Some(call) = cost_call {

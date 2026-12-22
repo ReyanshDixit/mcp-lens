@@ -1,6 +1,6 @@
 #[cfg(test)]
 use super::Downstream;
-use super::{HttpConfig, SpanStore, SqliteStore, routing::ServerHealth};
+use super::{HttpConfig, SqliteStore, routing::ServerHealth};
 use axum::{Json, Router, extract::State, http::StatusCode, response::IntoResponse, routing::get};
 use mcp_lens_core::operations::Operations;
 use serde_json::json;
@@ -38,8 +38,12 @@ async fn ready(State(state): State<Readiness>) -> impl IntoResponse {
         failed.push("downstream_registry_loaded");
     }
     if !matches!(
-        timeout(Duration::from_millis(250), state.store.summary()).await,
-        Ok(Ok(_))
+        timeout(
+            Duration::from_millis(250),
+            state.store.get_tenant("default")
+        )
+        .await,
+        Ok(Ok(Some(_)))
     ) {
         failed.push("storage_reachable");
     }
@@ -143,13 +147,10 @@ pub(crate) async fn serve(
             })
             .await
     });
-    tokio::select! {
-        result = &mut server => {
-            result??;
-            return Ok(false);
-        }
-        signal = termination() => signal?,
-    }
+    let (early_exit, signal) = tokio::select! {
+        result = &mut server => (Some(result), Ok(())),
+        signal = termination() => (None, signal),
+    };
     operations.stop_accepting();
     let _ = stop.send(());
     let deadline = Instant::now()
@@ -171,19 +172,30 @@ pub(crate) async fn serve(
         deadline
     };
     let (server_result, closed) = tokio::join!(
-        timeout_at(cleanup_deadline, &mut server),
+        async {
+            match early_exit {
+                Some(result) => Ok(result),
+                None => timeout_at(cleanup_deadline, &mut server).await,
+            }
+        },
         timeout_at(cleanup_deadline, operations.wait_connections_closed())
     );
+    let server_timed_out = server_result.is_err();
     match server_result {
         Ok(result) => result??,
-        Err(_) => server.abort(),
+        Err(_) => {
+            tracing::warn!("HTTP listener cleanup exceeded shared shutdown deadline");
+            server.abort();
+        }
     }
     if closed.is_err() {
         tracing::warn!("downstream connection cleanup exceeded shared shutdown deadline");
     }
+    signal?;
     Ok(operations.cancelled_count() > 0
         || (cancelled > 0 && operations.inflight() > 0)
-        || closed.is_err())
+        || closed.is_err()
+        || server_timed_out)
 }
 
 pub(crate) async fn healthcheck(

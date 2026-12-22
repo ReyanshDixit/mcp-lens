@@ -209,7 +209,7 @@ fn loading_flow_and_cli_precedence() {
 fn environment_scalar_overrides_and_legacy_aliases() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
-    // Phase 7 prohibits legacy transport overrides when TOML lists multiple servers.
+    // Legacy transport overrides require at most one TOML server entry.
     let single = EXAMPLE.split("[[servers]]").next().unwrap().to_owned()
         + "\n[[servers]]\nname='local-tools'\ntransport='stdio'\ncommand='python3'\n";
     std::fs::write(&path, single).unwrap();
@@ -480,7 +480,7 @@ fn allowed_hosts_environment_override_and_validation() {
 
 #[test]
 fn multiple_enabled_servers_are_accepted_and_legacy_multi_config_is_rejected() {
-    // Phase 7 replaces Phase 6's multiple-enabled rejection with path-based routing.
+    // Path routing accepts multiple enabled TOML servers; legacy transport overrides do not.
     let multiple = "[[servers]]\nname='a'\ntransport='stdio'\ncommand='python'\n[[servers]]\nname='b'\ntransport='http'\nurl='http://localhost'";
     let config = parse(multiple);
     config.validate().unwrap();

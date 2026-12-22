@@ -311,11 +311,16 @@ impl Config {
             None => None,
         };
         let mut config: Self = match &file {
-            Some(path) => toml::from_str(
-                &std::fs::read_to_string(path)
-                    .map_err(|e| format!("config file {}: {e}", path.display()))?,
-            )
-            .map_err(|e| format!("config file {}: {e}", path.display()))?,
+            Some(path) => {
+                let source = std::fs::read_to_string(path)
+                    .map_err(|e| format!("config file {}: {e}", path.display()))?;
+                toml::from_str(&source).map_err(|e| {
+                    let position = e.span().map_or_else(String::new, |span| {
+                        format!(" at byte {}", span.start)
+                    });
+                    format!("config file {}: invalid TOML or configuration field{position} (input redacted)", path.display())
+                })?
+            }
             None => Self::default(),
         };
         config.file = file;
@@ -395,6 +400,13 @@ impl Config {
         if let Some(endpoint) = env("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")? {
             config.observability.otlp_endpoint = Some(endpoint);
         } else if let Some(base) = env("OTEL_EXPORTER_OTLP_ENDPOINT")? {
+            if !url_valid(&base) || base.contains(['?', '#']) {
+                return Err(invalid(
+                    "OTEL_EXPORTER_OTLP_ENDPOINT",
+                    redact_url(&base),
+                    "absolute HTTP(S) base URL without query or fragment",
+                ));
+            }
             config.observability.otlp_endpoint = Some(format!(
                 "{base}{}v1/traces",
                 if base.ends_with('/') { "" } else { "/" }
@@ -715,7 +727,7 @@ impl Config {
                 (
                     &s.name,
                     &s.transport,
-                    &s.command,
+                    s.command.is_some(),
                     s.args.as_ref().map(Vec::len),
                     s.url.as_ref().map(|v| redact_url(v)),
                     s.enabled,
@@ -742,21 +754,83 @@ impl Config {
 }
 fn redact_url(value: &str) -> String {
     reqwest::Url::parse(value)
-        .map(|mut url| {
-            let _ = url.set_username("");
-            let _ = url.set_password(None);
-            url.set_query(None);
-            url.set_fragment(None);
-            url.to_string()
-        })
-        .unwrap_or_else(|_| {
-            if value.contains(['@', '?', '#']) {
-                "<invalid URL, redacted>".into()
-            } else {
-                value.into()
-            }
-        })
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_else(|| "<invalid URL, redacted>".into())
 }
 pub fn now() -> Result<i64, Error> {
     Ok(epoch_millis(SystemTime::now())?)
+}
+#[cfg(test)]
+mod redaction_tests {
+    use super::*;
+
+    #[test]
+    fn startup_url_redaction_keeps_only_origin() {
+        assert_eq!(
+            redact_url("https://user:password@example.test:8443/private-token?q=secret#hidden"),
+            "https://example.test:8443"
+        );
+        assert_eq!(redact_url("invalid-secret-url"), "<invalid URL, redacted>");
+    }
+
+    #[test]
+    fn invalid_toml_diagnostic_does_not_echo_secret_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[observability]\notlp_endpoint = \"https://example.test/credential-probe",
+        )
+        .unwrap();
+        let error = Config::load_with(Some(path), Path::new("unused"), |_| Ok(None))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("invalid TOML or configuration field"));
+        assert!(error.contains("byte"));
+        assert!(!error.contains("credential-probe"));
+    }
+
+    #[test]
+    fn generic_otlp_endpoint_appends_path_or_rejects_ambiguous_suffix() {
+        let load = |base: &str, exact: Option<&str>| {
+            Config::load_with(None, Path::new("/nonexistent/mcp-lens-audit.toml"), |key| {
+                Ok(match key {
+                    "OTEL_EXPORTER_OTLP_ENDPOINT" => Some(base.into()),
+                    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" => exact.map(str::to_owned),
+                    _ => None,
+                })
+            })
+        };
+        for base in [
+            "https://example.test/prefix",
+            "https://example.test/prefix/",
+        ] {
+            assert_eq!(
+                load(base, None)
+                    .unwrap()
+                    .observability
+                    .otlp_endpoint
+                    .as_deref(),
+                Some("https://example.test/prefix/v1/traces")
+            );
+        }
+        for base in [
+            "https://example.test?key=private",
+            "https://example.test/#private",
+        ] {
+            let error = load(base, None).unwrap_err().to_string();
+            assert!(error.contains("OTEL_EXPORTER_OTLP_ENDPOINT"));
+            assert!(!error.contains("private"));
+            assert_eq!(
+                load(base, Some("https://example.test/exact"))
+                    .unwrap()
+                    .observability
+                    .otlp_endpoint
+                    .as_deref(),
+                Some("https://example.test/exact")
+            );
+        }
+    }
 }

@@ -116,6 +116,22 @@ async fn local_host(State(config): State<HttpConfig>, request: Request, next: Ne
     }
 }
 
+async fn dashboard_deadline(request: Request, next: Next) -> Response {
+    use axum::response::IntoResponse;
+    match tokio::time::timeout(Duration::from_secs(10), next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => {
+            tracing::warn!("dashboard request timed out");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(header::CACHE_CONTROL, "no-store")],
+                "Dashboard data temporarily unavailable",
+            )
+                .into_response()
+        }
+    }
+}
+
 #[cfg(test)]
 fn build_app(state: GatewayState) -> Router {
     build_app_with_cost(state, CostAttributor::transient("downstream"))
@@ -160,7 +176,8 @@ fn build_multi_app(
         servers: registry.health(),
     };
     let mcp = registry.router(&http.path);
-    let ui = mcp_lens_ui::router(mcp_lens_ui::UiState { store });
+    let ui = mcp_lens_ui::router(mcp_lens_ui::UiState { store })
+        .layer(middleware::from_fn(dashboard_deadline));
     Router::new()
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .merge(mcp)
@@ -197,7 +214,14 @@ fn parse_cli(
 
 #[tokio::main]
 async fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Send + Sync>> {
-    let (path, command, args) = parse_cli(std::env::args().skip(1))?;
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| "CLI arguments must be valid UTF-8")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let (path, command, args) = parse_cli(args)?;
     if command.as_deref() == Some("help") {
         println!(
             "mcp-lens-gateway [--config <path>] [healthcheck | seed-pricing --server <name> --tool <tool-or-wildcard> --model '<json>']\nseed-pricing is deprecated; prefer [[pricing]] in mcp-lens.toml."
@@ -235,7 +259,37 @@ async fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Se
     }
     let exporter = exporter.build()?;
     let store = persistence::open_store(&config.storage).await?;
-    config.apply_registry(&store, config::now()?).await?;
+    let startup = tokio::time::timeout(Duration::from_secs(30), async {
+        config.apply_registry(&store, config::now()?).await?;
+        persistence::cost_attributors(
+            &store,
+            servers
+                .iter()
+                .filter(|server| server.enabled)
+                .map(|server| server.name.clone()),
+        )
+        .await
+    })
+    .await;
+    let costs = match startup {
+        Ok(Ok(costs)) => costs,
+        Ok(Err(error)) => {
+            persistence::close_store(&store).await?;
+            return Err(error);
+        }
+        Err(_) => {
+            persistence::close_store(&store).await?;
+            return Err("SQLite registry or pricing startup timed out".into());
+        }
+    };
+    let listener = match tokio::net::TcpListener::bind(http.bind_address()).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            persistence::close_store(&store).await?;
+            return Err(error.into());
+        }
+    };
+    let operations = Operations::default();
     let provider = SdkTracerProvider::builder()
         .with_resource(
             opentelemetry_sdk::Resource::builder()
@@ -252,15 +306,6 @@ async fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Se
         .with_batch_exporter(exporter)
         .with_batch_exporter(mcp_lens_storage_sqlite::SqliteSpanExporter::new(&store))
         .build();
-    let operations = Operations::default();
-    let costs = persistence::cost_attributors(
-        &store,
-        servers
-            .iter()
-            .filter(|server| server.enabled)
-            .map(|server| server.name.clone()),
-    )
-    .await?;
     let mut routes = Vec::with_capacity(servers.len());
     let mut enabled_costs = costs.iter();
     for server in servers {
@@ -298,22 +343,42 @@ async fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Se
         operations.clone(),
         !registry.enabled_names().is_empty(),
     );
-    let listener = tokio::net::TcpListener::bind(http.bind_address()).await?;
     tracing::info!(address = %listener.local_addr()?, path = %http.path, enabled_servers = ?registry.enabled_names(), bare_endpoint_enabled = registry.enabled_names().len() == 1, "gateway listening (per-server paths under base path)");
     let retention = retention.spawn(store.clone());
     let forced = operational::serve(listener, app, operations, grace, || {
         registry.close_sessions()
     })
     .await;
-    if let Some((stop, task)) = retention {
+    let retention_stopped = if let Some((stop, mut task)) = retention {
         stop.send_replace(true);
-        task.await?;
+        match tokio::time::timeout(Duration::from_secs(5), &mut task).await {
+            Ok(Ok(())) => true,
+            Ok(Err(error)) => {
+                tracing::error!(%error, "retention worker failed during shutdown");
+                false
+            }
+            Err(_) => {
+                task.abort();
+                tracing::warn!("retention worker shutdown timed out");
+                false
+            }
+        }
+    } else {
+        true
+    };
+    let costs_drained = tokio::time::timeout(
+        Duration::from_secs(35),
+        futures::future::join_all(costs.iter().map(CostAttributor::drain)),
+    )
+    .await
+    .is_ok();
+    if !costs_drained {
+        tracing::warn!("pending cost observations did not drain before shutdown deadline");
     }
-    futures::future::join_all(costs.iter().map(CostAttributor::drain)).await;
     let shutdown = tokio::task::spawn_blocking(move || provider.shutdown()).await;
-    store.close().await;
+    persistence::close_store(&store).await?;
     shutdown??;
-    let forced = forced?;
+    let forced = forced? || !retention_stopped || !costs_drained;
     Ok(if forced {
         std::process::ExitCode::FAILURE
     } else {

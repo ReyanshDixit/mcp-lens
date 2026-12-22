@@ -126,6 +126,7 @@ async fn http_fixture(Json(payload): Json<Value>) -> Response {
             let tool = payload["params"]["name"].as_str().unwrap();
             match tool {
                 "hang" => std::future::pending::<Value>().await,
+                "unexpected" => json!({"result":{"tools":[]}}),
                 "error" => {
                     json!({"error":{"code":-32123,"message":"original error","data":{"detail":"unchanged"}}})
                 }
@@ -524,5 +525,37 @@ async fn duration_cost_uses_the_exact_exported_span_timestamps() {
     assert_eq!(event.timestamp, timestamp);
     assert_eq!(event.cost_micro_cents, i64::try_from(duration).unwrap());
     assert_eq!(event.pricing_model, Some(model));
+    server.abort();
+}
+
+#[tokio::test]
+async fn unexpected_tool_result_records_error_not_success() {
+    let (downstream, server) = http_downstream().await;
+    let sink = Arc::new(InMemoryCostSink::default());
+    let exporter = InMemorySpanExporter::default();
+    let cost = CostAttributor::new(
+        "configured-server",
+        source(PricingModel::Fixed {
+            cost_micro_cents: 7,
+        }),
+        sink.clone(),
+    );
+    let app = app_with_exporter(downstream, cost.clone(), exporter.clone()).await;
+    let session = initialize(&app).await;
+    let response = tool(&app, &session, 2, "unexpected", None, &[]).await;
+    assert_eq!(response["error"]["code"], -32603);
+    assert_eq!(
+        response["error"]["message"],
+        "Unexpected downstream tool result"
+    );
+    let events = recorded(&sink, &cost, 1).await;
+    assert_eq!(events["unexpected"].status, CallStatus::Error);
+    assert_eq!(events["unexpected"].cost_micro_cents, 7);
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 1);
+    assert!(matches!(
+        spans[0].status,
+        opentelemetry::trace::Status::Error { .. }
+    ));
     server.abort();
 }
