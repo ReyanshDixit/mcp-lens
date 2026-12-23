@@ -90,7 +90,11 @@ async fn metrics(State(state): State<Readiness>) -> impl IntoResponse {
             ),
             (axum::http::header::CACHE_CONTROL, "no-store"),
         ],
-        state.operations.prometheus(),
+        format!(
+            "{}{}",
+            state.operations.prometheus(),
+            state.store.prometheus_metrics()
+        ),
     )
 }
 

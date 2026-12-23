@@ -1,0 +1,260 @@
+rule_files:
+- prometheus-rules.yml
+evaluation_interval: 30s
+tests:
+- name: readiness failures require two minutes
+  interval: 1m
+  input_series:
+  - series: up{job="mcp-lens",instance="gateway:8080"}
+    values: 1 0+0x6
+  - series: probe_success{job="mcp-lens-readiness",instance="http://gateway:8080/readyz"}
+    values: 1 0+0x6
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: McpLensReadinessDown
+    exp_alerts: []
+  - eval_time: 3m
+    alertname: McpLensReadinessDown
+    exp_alerts:
+    - exp_labels:
+        job: mcp-lens
+        instance: gateway:8080
+        severity: critical
+      exp_annotations:
+        summary: mcp-lens target is unavailable
+        description: Scrape or readiness probe for gateway:8080 (mcp-lens) failed for 2 minutes.
+        runbook_url: https://github.com/ReyanshDixit/mcp-lens/blob/main/docs/runbooks/McpLensReadinessDown.md
+    - exp_labels:
+        job: mcp-lens-readiness
+        instance: http://gateway:8080/readyz
+        severity: critical
+      exp_annotations:
+        summary: mcp-lens target is unavailable
+        description: Scrape or readiness probe for http://gateway:8080/readyz (mcp-lens-readiness) failed for 2
+          minutes.
+        runbook_url: https://github.com/ReyanshDixit/mcp-lens/blob/main/docs/runbooks/McpLensReadinessDown.md
+- name: five-minute failure counters and server ratios
+  interval: 1m
+  input_series:
+  - series: mcp_lens_tool_calls_total{job="mcp-lens",instance="gateway:8080",server="search",tool="query",status="ok"}
+    values: 0+90x10
+  - series: mcp_lens_tool_calls_total{job="mcp-lens",instance="gateway:8080",server="search",tool="query",status="error"}
+    values: 0+7x10
+  - series: mcp_lens_tool_calls_total{job="mcp-lens",instance="gateway:8080",server="search",tool="query",status="timeout"}
+    values: 0+3x10
+  - series: mcp_lens_request_duration_seconds_count{job="mcp-lens",instance="gateway:8080",server="search",tool="query"}
+    values: 0+100x10
+  - series: mcp_lens_request_duration_seconds_bucket{job="mcp-lens",instance="gateway:8080",server="search",tool="query",le="1"}
+    values: 0+25x10
+  - series: mcp_lens_request_duration_seconds_bucket{job="mcp-lens",instance="gateway:8080",server="search",tool="query",le="2"}
+    values: 0+50x10
+  - series: mcp_lens_request_duration_seconds_bucket{job="mcp-lens",instance="gateway:8080",server="search",tool="query",le="5"}
+    values: 0+100x10
+  - series: mcp_lens_request_duration_seconds_bucket{job="mcp-lens",instance="gateway:8080",server="search",tool="query",le="+Inf"}
+    values: 0+100x10
+  - series: mcp_lens_admission_rejected_total{job="mcp-lens",instance="gateway:8080",server="search",reason="global_limit"}
+    values: 0+1x10
+  - series: mcp_lens_storage_errors_total{job="mcp-lens",instance="gateway:8080",operation="record_cost_event"}
+    values: 0+1x10
+  - series: mcp_lens_otlp_export_failures_total{job="mcp-lens",instance="gateway:8080"}
+    values: 0+1x10
+  - series: mcp_lens_retention_runs_total{job="mcp-lens",instance="gateway:8080",status="error"}
+    values: 0+1x10
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: McpLensHighErrorRate
+    exp_alerts:
+    - exp_labels:
+        job: mcp-lens
+        instance: gateway:8080
+        server: search
+        severity: warning
+      exp_annotations:
+        summary: mcp-lens tool error rate above 5%
+        description: More than 5% of completed calls to search on gateway:8080 were errors or timeouts over 5 minutes.
+        runbook_url: https://github.com/ReyanshDixit/mcp-lens/blob/main/docs/runbooks/McpLensHighErrorRate.md
+  - eval_time: 6m
+    alertname: McpLensHighP95Latency
+    exp_alerts:
+    - exp_labels:
+        job: mcp-lens
+        instance: gateway:8080
+        server: search
+        severity: warning
+      exp_annotations:
+        summary: mcp-lens p95 latency above 2 seconds
+        description: Estimated p95 call duration for search on gateway:8080 exceeded 2 seconds over 5 minutes.
+        runbook_url: https://github.com/ReyanshDixit/mcp-lens/blob/main/docs/runbooks/McpLensHighP95Latency.md
+  - eval_time: 6m
+    alertname: McpLensAdmissionRejections
+    exp_alerts:
+    - exp_labels:
+        job: mcp-lens
+        instance: gateway:8080
+        server: search
+        reason: global_limit
+        severity: warning
+      exp_annotations:
+        summary: mcp-lens rejected tool admission
+        description: Admission rejections increased for search on gateway:8080 (global_limit) over 5 minutes.
+        runbook_url: https://github.com/ReyanshDixit/mcp-lens/blob/main/docs/runbooks/McpLensAdmissionRejections.md
+  - eval_time: 6m
+    alertname: McpLensStorageErrors
+    exp_alerts:
+    - exp_labels:
+        job: mcp-lens
+        instance: gateway:8080
+        operation: record_cost_event
+        severity: warning
+      exp_annotations:
+        summary: mcp-lens storage errors increased
+        description: Storage operation record_cost_event on gateway:8080 recorded an error over 5 minutes.
+        runbook_url: https://github.com/ReyanshDixit/mcp-lens/blob/main/docs/runbooks/McpLensStorageErrors.md
+  - eval_time: 6m
+    alertname: McpLensOtlpExportFailures
+    exp_alerts:
+    - exp_labels:
+        job: mcp-lens
+        instance: gateway:8080
+        severity: warning
+      exp_annotations:
+        summary: mcp-lens OTLP export failures increased
+        description: OTLP export attempts failed on gateway:8080 over 5 minutes.
+        runbook_url: https://github.com/ReyanshDixit/mcp-lens/blob/main/docs/runbooks/McpLensOtlpExportFailures.md
+  - eval_time: 6m
+    alertname: McpLensRetentionJobFailed
+    exp_alerts:
+    - exp_labels:
+        job: mcp-lens
+        instance: gateway:8080
+        severity: warning
+      exp_annotations:
+        summary: mcp-lens retention job failed
+        description: A retention attempt failed on gateway:8080 over 5 minutes.
+        runbook_url: https://github.com/ReyanshDixit/mcp-lens/blob/main/docs/runbooks/McpLensRetentionJobFailed.md
+- name: disk capacity requires ten minutes
+  interval: 1m
+  input_series:
+  - series: node_filesystem_size_bytes{job="mcp-lens-node",instance="node:9100",device="/dev/vdb",mountpoint="/data",fstype="ext4"}
+    values: 100+0x12
+  - series: node_filesystem_avail_bytes{job="mcp-lens-node",instance="node:9100",device="/dev/vdb",mountpoint="/data",fstype="ext4"}
+    values: 10+0x12
+  alert_rule_test:
+  - eval_time: 9m
+    alertname: McpLensDiskUsageHigh
+    exp_alerts: []
+  - eval_time: 10m
+    alertname: McpLensDiskUsageHigh
+    exp_alerts:
+    - exp_labels:
+        job: mcp-lens-node
+        instance: node:9100
+        device: /dev/vdb
+        mountpoint: /data
+        fstype: ext4
+        severity: warning
+      exp_annotations:
+        summary: mcp-lens database filesystem above 85% utilization
+        description: Available filesystem capacity at /data on node:9100 stayed below 15% for 10 minutes (external
+          node exporter).
+        runbook_url: https://github.com/ReyanshDixit/mcp-lens/blob/main/docs/runbooks/McpLensDiskUsageHigh.md
+- name: healthy idle and unchanged historical counters
+  interval: 1m
+  input_series:
+  - series: up{job="mcp-lens",instance="gateway:8080"}
+    values: 1+0x12
+  - series: probe_success{job="mcp-lens-readiness",instance="http://gateway:8080/readyz"}
+    values: 1+0x12
+  - series: mcp_lens_tool_calls_total{job="mcp-lens",instance="gateway:8080",server="search",tool="query",status="ok"}
+    values: 0+100x12
+  - series: mcp_lens_tool_calls_total{job="mcp-lens",instance="gateway:8080",server="search",tool="query",status="error"}
+    values: 0+2x12
+  - series: mcp_lens_tool_calls_total{job="mcp-lens",instance="gateway:8080",server="search",tool="query",status="timeout"}
+    values: 0+1x12
+  - series: mcp_lens_request_duration_seconds_count{job="mcp-lens",instance="gateway:8080",server="search",tool="query"}
+    values: 0+103x12
+  - series: mcp_lens_request_duration_seconds_bucket{job="mcp-lens",instance="gateway:8080",server="search",tool="query",le="0.5"}
+    values: 0+80x12
+  - series: mcp_lens_request_duration_seconds_bucket{job="mcp-lens",instance="gateway:8080",server="search",tool="query",le="1"}
+    values: 0+100x12
+  - series: mcp_lens_request_duration_seconds_bucket{job="mcp-lens",instance="gateway:8080",server="search",tool="query",le="2"}
+    values: 0+103x12
+  - series: mcp_lens_request_duration_seconds_bucket{job="mcp-lens",instance="gateway:8080",server="search",tool="query",le="+Inf"}
+    values: 0+103x12
+  - series: mcp_lens_admission_rejected_total{job="mcp-lens",instance="gateway:8080",server="search",reason="global_limit"}
+    values: 8+0x12
+  - series: mcp_lens_storage_errors_total{job="mcp-lens",instance="gateway:8080",operation="record_cost_event"}
+    values: 10+0x12
+  - series: mcp_lens_otlp_export_failures_total{job="mcp-lens",instance="gateway:8080"}
+    values: 0+0x12
+  - series: mcp_lens_retention_runs_total{job="mcp-lens",instance="gateway:8080",status="success"}
+    values: 0+1x12
+  - series: mcp_lens_retention_runs_total{job="mcp-lens",instance="gateway:8080",status="error"}
+    values: 7+0x12
+  - series: node_filesystem_size_bytes{job="mcp-lens-node",instance="node:9100",device="/dev/vdb",mountpoint="/data",fstype="ext4"}
+    values: 100+0x12
+  - series: node_filesystem_avail_bytes{job="mcp-lens-node",instance="node:9100",device="/dev/vdb",mountpoint="/data",fstype="ext4"}
+    values: 50+0x12
+  - series: mcp_lens_tool_calls_total{job="mcp-lens",instance="gateway:8080",server="idle",tool="query",status="ok"}
+    values: 0+0x12
+  - series: mcp_lens_tool_calls_total{job="mcp-lens",instance="gateway:8080",server="idle",tool="query",status="error"}
+    values: 0+0x12
+  - series: mcp_lens_tool_calls_total{job="mcp-lens",instance="gateway:8080",server="idle",tool="query",status="timeout"}
+    values: 0+0x12
+  - series: mcp_lens_request_duration_seconds_count{job="mcp-lens",instance="gateway:8080",server="idle",tool="query"}
+    values: 0+0x12
+  - series: mcp_lens_request_duration_seconds_bucket{job="mcp-lens",instance="gateway:8080",server="idle",tool="query",le="1"}
+    values: 0+0x12
+  - series: mcp_lens_request_duration_seconds_bucket{job="mcp-lens",instance="gateway:8080",server="idle",tool="query",le="2"}
+    values: 0+0x12
+  - series: mcp_lens_request_duration_seconds_bucket{job="mcp-lens",instance="gateway:8080",server="idle",tool="query",le="+Inf"}
+    values: 0+0x12
+  alert_rule_test:
+  - eval_time: 11m
+    alertname: McpLensReadinessDown
+    exp_alerts: []
+  - eval_time: 11m
+    alertname: McpLensHighErrorRate
+    exp_alerts: []
+  - eval_time: 11m
+    alertname: McpLensHighP95Latency
+    exp_alerts: []
+  - eval_time: 11m
+    alertname: McpLensAdmissionRejections
+    exp_alerts: []
+  - eval_time: 11m
+    alertname: McpLensStorageErrors
+    exp_alerts: []
+  - eval_time: 11m
+    alertname: McpLensOtlpExportFailures
+    exp_alerts: []
+  - eval_time: 11m
+    alertname: McpLensRetentionJobFailed
+    exp_alerts: []
+  - eval_time: 11m
+    alertname: McpLensDiskUsageHigh
+    exp_alerts: []
+- name: counter reset without further failure does not alert
+  interval: 1m
+  input_series:
+  - series: mcp_lens_admission_rejected_total{job="mcp-lens",instance="gateway:8080",server="search",reason="global_limit"}
+    values: 10+0x3 0+0x8
+  - series: mcp_lens_storage_errors_total{job="mcp-lens",instance="gateway:8080",operation="record_cost_event"}
+    values: 10+0x3 0+0x8
+  - series: mcp_lens_otlp_export_failures_total{job="mcp-lens",instance="gateway:8080"}
+    values: 10+0x3 0+0x8
+  - series: mcp_lens_retention_runs_total{job="mcp-lens",instance="gateway:8080",status="error"}
+    values: 10+0x3 0+0x8
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: McpLensAdmissionRejections
+    exp_alerts: []
+  - eval_time: 6m
+    alertname: McpLensStorageErrors
+    exp_alerts: []
+  - eval_time: 6m
+    alertname: McpLensOtlpExportFailures
+    exp_alerts: []
+  - eval_time: 6m
+    alertname: McpLensRetentionJobFailed
+    exp_alerts: []

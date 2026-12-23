@@ -1,4 +1,5 @@
 mod costs;
+mod observability;
 mod spans;
 pub use costs::{
     CostEventFilter, CostEventSelection, ServerConfig, SqliteCostSink, SqlitePricingConfigSource,
@@ -11,10 +12,12 @@ use futures::TryStreamExt;
 use mcp_lens_core::{
     MetricsSummary, RequestSpan, SpanStore, StorageError, Summary, cost::CostEvent,
 };
+use observability::{Operation, StorageMetrics};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{SqlitePool, migrate::Migrator};
 use std::{
     path::Path,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -23,6 +26,7 @@ pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 #[derive(Clone, Debug)]
 pub struct SqliteStore {
     pool: SqlitePool,
+    metrics: Arc<StorageMetrics>,
 }
 
 fn storage_error(error: impl std::error::Error + Send + Sync + 'static) -> StorageError {
@@ -89,7 +93,18 @@ impl SqliteStore {
             pool.close().await;
             return Err(storage_error(error));
         }
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            metrics: Arc::new(StorageMetrics::default()),
+        })
+    }
+
+    pub fn prometheus_metrics(&self) -> String {
+        self.metrics.prometheus()
+    }
+
+    pub fn record_retention_run(&self, success: bool) {
+        self.metrics.record_retention_run(success);
     }
 
     pub fn pool(&self) -> &SqlitePool {
@@ -101,6 +116,7 @@ impl SqliteStore {
     }
 
     pub async fn retain_before(&self, cutoff: i64) -> Result<RetentionResult, StorageError> {
+        self.metrics.observe(Operation::RetainBefore, async {
         let mut result = RetentionResult::default();
         loop {
             let mut tx = self.pool.begin().await.map_err(storage_error)?;
@@ -145,6 +161,7 @@ impl SqliteStore {
             }
         }
         Ok(result)
+        }).await
     }
 }
 
@@ -159,27 +176,33 @@ pub struct RetentionResult {
 #[async_trait]
 impl SpanStore for SqliteStore {
     async fn record(&self, span: &RequestSpan) -> Result<(), StorageError> {
+        self.metrics.observe(Operation::RecordRequestSpan, async {
         let status = i64::from(span.status);
         let mut tx = self.pool.begin().await.map_err(storage_error)?;
         sqlx::query!("INSERT INTO request_spans (method, status, duration_micros, cost_microusd) VALUES (?, ?, ?, ?)", span.method, status, span.duration_micros, span.cost_microusd)
             .execute(&mut *tx).await.map_err(storage_error)?;
         tx.commit().await.map_err(storage_error)?;
         Ok(())
+        }).await
     }
 
     async fn summary(&self) -> Result<Summary, StorageError> {
-        let mut summary = Summary::default();
-        let mut rows =
-            sqlx::query!("SELECT status, cost_microusd FROM request_spans").fetch(&self.pool);
-        while let Some(row) = rows.try_next().await.map_err(storage_error)? {
-            summary.requests += 1;
-            summary.http_errors += i64::from(row.status >= 400);
-            if let Some(cost) = row.cost_microusd {
-                summary.attributed_requests += 1;
-                costs::accumulate_cost(&mut summary.cost_microusd, cost)?;
-            }
-        }
-        Ok(summary)
+        self.metrics
+            .observe(Operation::RequestSummary, async {
+                let mut summary = Summary::default();
+                let mut rows = sqlx::query!("SELECT status, cost_microusd FROM request_spans")
+                    .fetch(&self.pool);
+                while let Some(row) = rows.try_next().await.map_err(storage_error)? {
+                    summary.requests += 1;
+                    summary.http_errors += i64::from(row.status >= 400);
+                    if let Some(cost) = row.cost_microusd {
+                        summary.attributed_requests += 1;
+                        costs::accumulate_cost(&mut summary.cost_microusd, cost)?;
+                    }
+                }
+                Ok(summary)
+            })
+            .await
     }
 
     async fn metrics_summary(
@@ -188,6 +211,7 @@ impl SpanStore for SqliteStore {
         from_ms: i64,
         to_ms: i64,
     ) -> Result<MetricsSummary, StorageError> {
+        self.metrics.observe(Operation::MetricsSummary, async {
         let mut tx = self.pool.begin().await.map_err(storage_error)?;
         let row = sqlx::query!(
             "WITH filtered AS (
@@ -223,16 +247,59 @@ impl SpanStore for SqliteStore {
             failure_count: u64::try_from(row.failures).map_err(storage_error)?,
             timeout_count: u64::try_from(row.timeouts).map_err(storage_error)?,
         })
+        }).await
     }
 
     async fn get_cost_event(&self, tool_call_id: &str) -> Result<Option<CostEvent>, StorageError> {
-        costs::get_cost_event(self, tool_call_id).await
+        self.metrics
+            .observe(Operation::GetCostEvent, async {
+                costs::get_cost_event(self, tool_call_id).await
+            })
+            .await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn storage_metrics_report_actual_shared_store_failures() {
+        use mcp_lens_core::cost::CostSink;
+        use opentelemetry_sdk::trace::SpanExporter;
+
+        let store = SqliteStore::open_with_max(":memory:", 2).await.unwrap();
+        let clone = store.clone();
+        let sink = SqliteCostSink::new(&store);
+        let cache = SqlitePricingConfigSource::load(&store).await.unwrap();
+        let exporter = SqliteSpanExporter::new(&store);
+
+        assert!(store.get_tenant("default").await.unwrap().is_some());
+        sink.record(crate::phase4_tests::event(1)).await.unwrap();
+        exporter.export(vec![]).await.unwrap();
+        assert!(store.retain_before(0).await.is_ok());
+        store.record_retention_run(true);
+        store.close().await;
+        assert!(clone.get_tenant("default").await.is_err());
+        assert!(sink.record(crate::phase4_tests::event(2)).await.is_err());
+        assert!(cache.refresh().await.is_err());
+        assert!(exporter.export(vec![]).await.is_err());
+        assert!(store.retain_before(0).await.is_err());
+        store.record_retention_run(false);
+        let text = clone.prometheus_metrics();
+        for expected in [
+            "mcp_lens_storage_errors_total{operation=\"get_tenant\"} 1",
+            "mcp_lens_storage_errors_total{operation=\"record_cost_event\"} 1",
+            "mcp_lens_storage_errors_total{operation=\"refresh_pricing\"} 1",
+            "mcp_lens_storage_errors_total{operation=\"record_spans\"} 1",
+            "mcp_lens_storage_errors_total{operation=\"retain_before\"} 1",
+            "mcp_lens_storage_errors_total{operation=\"record_request_span\"} 0",
+            "mcp_lens_retention_runs_total{status=\"success\"} 1",
+            "mcp_lens_retention_runs_total{status=\"error\"} 1",
+        ] {
+            assert!(text.lines().any(|line| line == expected), "{text}");
+        }
+    }
 
     #[tokio::test]
     async fn persists_and_aggregates_requests() {

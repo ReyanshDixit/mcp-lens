@@ -170,6 +170,7 @@ impl RetentionConfig {
                                 store.retain_before(cutoff).await
                             }) => result,
                         };
+                        store.record_retention_run(matches!(&result, Ok(Ok(_))));
                         match result {
                             Ok(Ok(_)) => {},
                             Ok(Err(error)) => tracing::warn!(%error, "retention failed"),
@@ -180,5 +181,50 @@ impl RetentionConfig {
             }
         });
         Some((stop, task))
+    }
+}
+
+#[cfg(test)]
+mod retention_metrics_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn scheduled_retention_records_success_and_failure() {
+        for success in [true, false] {
+            let store = Arc::new(SqliteStore::open(":memory:").await.unwrap());
+            if !success {
+                store.close().await;
+            }
+            let config = RetentionConfig {
+                days: 30,
+                interval: Duration::from_millis(10),
+            };
+            let (stop, task) = config.spawn(store.clone()).unwrap();
+            let expected = if success { "success" } else { "error" };
+            let prefix = format!("mcp_lens_retention_runs_total{{status=\"{expected}\"}} ");
+            timeout(Duration::from_secs(2), async {
+                loop {
+                    if store.prometheus_metrics().lines().any(|line| {
+                        line.strip_prefix(&prefix)
+                            .and_then(|count| count.parse::<u64>().ok())
+                            .is_some_and(|count| count > 0)
+                    }) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            stop.send_replace(true);
+            timeout(Duration::from_secs(1), task)
+                .await
+                .unwrap()
+                .unwrap();
+            let other = if success { "error" } else { "success" };
+            assert!(store.prometheus_metrics().contains(&format!(
+                "mcp_lens_retention_runs_total{{status=\"{other}\"}} 0"
+            )));
+        }
     }
 }

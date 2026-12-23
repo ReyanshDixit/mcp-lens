@@ -444,3 +444,44 @@ async fn dashboard_request_deadline_is_bounded() {
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     assert_eq!(start.elapsed(), Duration::from_secs(10));
 }
+
+#[tokio::test]
+async fn metrics_endpoint_reports_observed_storage_failure_and_retention_counts() {
+    let provider = SdkTracerProvider::builder().build();
+    let gateway = state(8080, fixture(), &provider).await;
+    let store = gateway.store.clone();
+    let operations = Operations::default();
+    let app = build_operational_app(
+        gateway,
+        price(Arc::new(InMemoryCostSink::default())),
+        operations.clone(),
+    );
+    store.close().await;
+    assert!(store.get_tenant("default").await.is_err());
+    store.record_retention_run(true);
+    store.record_retention_run(false);
+    let scrape = app
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .header("host", "localhost:8080")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(scrape.status(), StatusCode::OK);
+    let body = to_bytes(scrape.into_body(), 65536).await.unwrap();
+    let body = std::str::from_utf8(&body).unwrap();
+    for expected in [
+        "mcp_lens_storage_errors_total{operation=\"get_tenant\"} 1",
+        "mcp_lens_retention_runs_total{status=\"success\"} 1",
+        "mcp_lens_retention_runs_total{status=\"error\"} 1",
+        "mcp_lens_otlp_export_failures_total 0",
+    ] {
+        assert!(
+            body.lines().any(|line| line == expected),
+            "{expected}: {body}"
+        );
+    }
+}

@@ -1,4 +1,4 @@
-use crate::{SqliteStore, epoch_millis, storage_error};
+use crate::{SqliteStore, epoch_millis, observability::Operation, storage_error};
 use mcp_lens_core::StorageError;
 use opentelemetry::trace::Status;
 use opentelemetry_sdk::{
@@ -26,6 +26,7 @@ impl SqliteStore {
         tenant_id: &str,
         limit: i64,
     ) -> Result<Vec<SpanRecord>, StorageError> {
+        self.metrics.observe(Operation::RecentSpans, async {
         if limit < 0 {
             return Err(storage_error(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -33,10 +34,13 @@ impl SqliteStore {
             )));
         }
         sqlx::query_as!(SpanRecord, "SELECT tenant_id, trace_id, span_id, parent_span_id, name, start_timestamp, end_timestamp, status, attributes_json FROM spans WHERE tenant_id = ? ORDER BY end_timestamp DESC, span_id LIMIT ?", tenant_id, limit).fetch_all(&self.pool).await.map_err(storage_error)
+        }).await
     }
 
     pub async fn span_by_trace_id(&self, trace_id: &str) -> Result<Vec<SpanRecord>, StorageError> {
+        self.metrics.observe(Operation::SpanByTraceId, async {
         sqlx::query_as!(SpanRecord, "SELECT tenant_id, trace_id, span_id, parent_span_id, name, start_timestamp, end_timestamp, status, attributes_json FROM spans WHERE trace_id = ? ORDER BY start_timestamp, span_id", trace_id).fetch_all(&self.pool).await.map_err(storage_error)
+        }).await
     }
 
     async fn record_spans(&self, spans: Vec<SpanData>) -> Result<(), StorageError> {
@@ -98,15 +102,20 @@ impl SqliteSpanExporter {
 
 impl SpanExporter for SqliteSpanExporter {
     async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
-        let store = self.store.clone();
-        self.runtime
-            .spawn(async move {
-                tokio::time::timeout(Duration::from_secs(10), store.record_spans(batch))
+        self.store
+            .metrics
+            .observe(Operation::RecordSpans, async {
+                let store = self.store.clone();
+                self.runtime
+                    .spawn(async move {
+                        tokio::time::timeout(Duration::from_secs(10), store.record_spans(batch))
+                            .await
+                            .map_err(|_| OTelSdkError::Timeout(Duration::from_secs(10)))?
+                            .map_err(|error| OTelSdkError::InternalFailure(error.to_string()))
+                    })
                     .await
-                    .map_err(|_| OTelSdkError::Timeout(Duration::from_secs(10)))?
-                    .map_err(|error| OTelSdkError::InternalFailure(error.to_string()))
+                    .map_err(|error| OTelSdkError::InternalFailure(error.to_string()))?
             })
             .await
-            .map_err(|error| OTelSdkError::InternalFailure(error.to_string()))?
     }
 }
