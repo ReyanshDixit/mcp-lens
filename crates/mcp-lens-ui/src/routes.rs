@@ -294,6 +294,7 @@ pub(super) async fn call_detail(
             templates::call_detail::not_found(),
         ));
     };
+    let task_id = state.store.task_id_for_call(TENANT, &tool_call_id).await?;
     let (spans, trace_link) = match &event.trace_id {
         Some(trace) => {
             let spans = state
@@ -321,7 +322,7 @@ pub(super) async fn call_detail(
     };
     Ok(render(
         StatusCode::OK,
-        templates::call_detail::render(&event, &spans, trace_link),
+        templates::call_detail::render(&event, &spans, trace_link, task_id.as_deref()),
     ))
 }
 
@@ -354,6 +355,16 @@ pub(super) async fn cost(
         .store
         .cost_summary_by_caller(TENANT, range.from, range.to)
         .await?;
+    let mut tasks = state
+        .store
+        .cost_summary_by_task(TENANT, range.from, range.to)
+        .await?;
+    tasks.sort_by(|a, b| {
+        b.cost_micro_cents
+            .cmp(&a.cost_micro_cents)
+            .then_with(|| a.caller_subject.cmp(&b.caller_subject))
+            .then_with(|| a.task_id.cmp(&b.task_id))
+    });
     let options: BTreeSet<_> = state
         .store
         .list_servers()
@@ -385,6 +396,13 @@ pub(super) async fn cost(
     let breakdowns = [&servers[..], &tools[..], &callers[..]];
     Ok(render(
         StatusCode::OK,
-        templates::cost::render(range, &options, selected.as_deref(), breakdowns, totals),
+        templates::cost::render(
+            range,
+            &options,
+            selected.as_deref(),
+            breakdowns,
+            totals,
+            &tasks,
+        ),
     ))
 }

@@ -238,3 +238,138 @@ async fn sigkill_preserves_committed_costs_and_loses_only_unfinished_calls() {
         "crash recovery: 100 planned, 50 committed preserved, 50 entered unfinished absent, integrity_check=ok, checkpoint=0 busy/0 remaining"
     );
 }
+
+#[tokio::test]
+async fn task_correlation_survives_separate_sessions_and_groups_observed_cost() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("task.db");
+    let fixture = Fixture::start().await;
+    let mut gateway = Gateway::start(directory.path(), &db, &fixture).await;
+    let sessions = [
+        initialize(&gateway.client, &gateway.base).await,
+        initialize(&gateway.client, &gateway.base).await,
+    ];
+    assert_ne!(sessions[0], sessions[1]);
+    for (index, (caller, task, session_index)) in [
+        ("alice", Some(json!("request-7")), 0),
+        ("alice", Some(json!("request-7")), 1),
+        ("bob", Some(json!("request-7")), 1),
+        ("alice", None, 0),
+        ("alice", Some(json!("invalid space")), 0),
+        ("alice", Some(json!(42)), 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let case = format!("task-case-{index}");
+        let mut payload = json!({"jsonrpc":"2.0","id":index+10,"method":"tools/call","params":{
+            "name":"echo","arguments":{"case":case},"_meta":{"identity":{"subject":caller}}
+        }});
+        if let Some(task) = task {
+            payload["params"]["_meta"]["task_id"] = task;
+        }
+        let response = post(
+            &gateway.client,
+            &gateway.base,
+            Some(&sessions[session_index]),
+            payload,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            response_value(response).await.unwrap()["result"]["content"][0]["text"],
+            case
+        );
+    }
+    let mut conn = connect_read_only(&db).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cost_events")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        if count == 6 {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        sleep(Duration::from_millis(10)).await;
+    }
+    let observed: Vec<(String, Option<String>, i64)> = sqlx::query_as("SELECT caller_subject,task_id,cost_micro_cents FROM cost_events ORDER BY caller_subject,task_id")
+        .fetch_all(&mut conn).await.unwrap();
+    assert_eq!(
+        observed,
+        vec![
+            ("alice".into(), None, 100000),
+            ("alice".into(), None, 100000),
+            ("alice".into(), None, 100000),
+            ("alice".into(), Some("request-7".into()), 100000),
+            ("alice".into(), Some("request-7".into()), 100000),
+            ("bob".into(), Some("request-7".into()), 100000),
+        ]
+    );
+    let call_id: String = sqlx::query_scalar(
+        "SELECT tool_call_id FROM cost_events WHERE task_id IS NOT NULL LIMIT 1",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    let dashboard = gateway
+        .client
+        .get(format!("{}/cost", gateway.base))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        dashboard.contains("By task")
+            && dashboard.contains("request-7")
+            && dashboard.contains("$0.0020")
+    );
+    let detail = gateway
+        .client
+        .get(format!("{}/calls/{call_id}", gateway.base))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(detail.contains("Task ID (client supplied)") && detail.contains("request-7"));
+    conn.close().await.unwrap();
+    gateway.terminate().await;
+    let store = mcp_lens_storage_sqlite::SqliteStore::open_with_max(&db, 2)
+        .await
+        .unwrap();
+    let totals = store
+        .cost_summary_by_task("default", i64::MIN, i64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(
+        totals
+            .iter()
+            .map(|row| (
+                row.caller_subject.as_str(),
+                row.task_id.as_str(),
+                row.calls,
+                row.cost_micro_cents
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("alice", "request-7", 2, 200000),
+            ("bob", "request-7", 1, 100000)
+        ]
+    );
+    let matched: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cost_events c JOIN spans s ON c.trace_id=s.trace_id AND c.span_id=s.span_id WHERE c.task_id IS NOT NULL AND json_extract(s.attributes_json,'$.\"mcp.task.id\"')=c.task_id")
+        .fetch_one(store.pool()).await.unwrap();
+    assert_eq!(matched, 3);
+    let untagged: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cost_events c JOIN spans s ON c.trace_id=s.trace_id AND c.span_id=s.span_id WHERE c.task_id IS NULL AND json_extract(s.attributes_json,'$.\"mcp.task.id\"') IS NULL")
+        .fetch_one(store.pool()).await.unwrap();
+    assert_eq!(untagged, 3);
+    store.close().await;
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO cost_events (id, tenant_id, tool_call_id, trace_id, span_id, server_name, tool_name, caller_subject, caller_email, caller_role, pricing_model_json, cost_source, cost_micro_cents, latency_ms, status, timestamp, task_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 17
+    },
+    "nullable": []
+  },
+  "hash": "0365c8b68311442be10fe500bef5363f5881b4e5c1b8c32eb897e11a7ce18c74"
+}

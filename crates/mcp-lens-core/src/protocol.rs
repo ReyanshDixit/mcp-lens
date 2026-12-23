@@ -377,6 +377,9 @@ impl LensServer {
             None
         };
         let log_span = if let (Some(span), Some(call)) = (&mut trace, &mut cost_call) {
+            if let Some(task_id) = call.task_id() {
+                span.set_task_id(task_id.as_str());
+            }
             let (trace_id, span_id) = span.correlate(call.id());
             let log = tracing::info_span!("mcp_tool_call", %server_name, %trace_id, %span_id, tool_call_id = %call.id());
             call.correlate(trace_id, span_id);

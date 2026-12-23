@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT caller_subject, task_id AS \"task_id!: String\", cost_micro_cents FROM cost_events WHERE tenant_id = ? AND timestamp BETWEEN ? AND ? AND task_id IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "caller_subject",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cost_events",
+            "name": "caller_subject"
+          }
+        }
+      },
+      {
+        "name": "task_id!: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cost_events",
+            "name": "task_id"
+          }
+        }
+      },
+      {
+        "name": "cost_micro_cents",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "cost_events",
+            "name": "cost_micro_cents"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "cb5e14e26b313de83a712cc5550df7f3ba4af40b207fde78d7e0359fa6bc0fb0"
+}

@@ -7,7 +7,9 @@ use async_trait::async_trait;
 use futures::TryStreamExt;
 use mcp_lens_core::{
     StorageError,
-    cost::{CallStatus, CallerIdentity, CostError, CostEvent, CostSink, PricingConfigSource},
+    cost::{
+        CallStatus, CallerIdentity, CostError, CostEvent, CostSink, PricingConfigSource, TaskId,
+    },
     pricing::{CostSource, PricingModel},
 };
 use sqlx::SqlitePool;
@@ -76,16 +78,17 @@ impl SqliteCostSink {
         &self,
         id: &str,
         event: &CostEvent,
-        trace_id: &str,
-        span_id: &str,
+        correlation: (&str, &str, Option<&TaskId>),
         model: Option<&str>,
         latency: i64,
     ) -> Result<(), sqlx::Error> {
+        let (trace_id, span_id, task_id) = correlation;
+        let task_id = task_id.map(TaskId::as_str);
         let source = source_text(event.cost_source);
         let status = status_text(event.status);
         let mut tx = self.pool.begin().await?;
-        sqlx::query!("INSERT INTO cost_events (id, tenant_id, tool_call_id, trace_id, span_id, server_name, tool_name, caller_subject, caller_email, caller_role, pricing_model_json, cost_source, cost_micro_cents, latency_ms, status, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            id, event.tenant_id, event.tool_call_id, trace_id, span_id, event.server_name, event.tool_name, event.caller.subject, event.caller.email, event.caller.role, model, source, event.cost_micro_cents, latency, status, event.timestamp)
+        sqlx::query!("INSERT INTO cost_events (id, tenant_id, tool_call_id, trace_id, span_id, server_name, tool_name, caller_subject, caller_email, caller_role, pricing_model_json, cost_source, cost_micro_cents, latency_ms, status, timestamp, task_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            id, event.tenant_id, event.tool_call_id, trace_id, span_id, event.server_name, event.tool_name, event.caller.subject, event.caller.email, event.caller.role, model, source, event.cost_micro_cents, latency, status, event.timestamp, task_id)
             .execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(())
@@ -95,6 +98,14 @@ impl SqliteCostSink {
 #[async_trait]
 impl CostSink for SqliteCostSink {
     async fn record(&self, event: CostEvent) -> Result<(), CostError> {
+        self.record_with_task_id(event, None).await
+    }
+
+    async fn record_with_task_id(
+        &self,
+        event: CostEvent,
+        task_id: Option<&TaskId>,
+    ) -> Result<(), CostError> {
         self.metrics
             .observe(Operation::RecordCostEvent, async {
                 let trace_id = event
@@ -117,7 +128,13 @@ impl CostSink for SqliteCostSink {
                 let mut delays = [10, 50, 250].into_iter();
                 loop {
                     match self
-                        .insert(&id, &event, trace_id, span_id, model.as_deref(), latency)
+                        .insert(
+                            &id,
+                            &event,
+                            (trace_id, span_id, task_id),
+                            model.as_deref(),
+                            latency,
+                        )
                         .await
                     {
                         Ok(()) => return Ok(()),
@@ -325,6 +342,14 @@ pub(super) async fn get_cost_event(
         .fetch_optional(&store.pool).await.map_err(storage_error)?.map(CostEvent::try_from).transpose()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskCostSummary {
+    pub caller_subject: String,
+    pub task_id: String,
+    pub calls: u64,
+    pub cost_micro_cents: i128,
+}
+
 impl SqliteStore {
     pub async fn seed_pricing(
         &self,
@@ -489,6 +514,46 @@ impl SqliteStore {
             .into_iter()
             .map(|(start, (count, total))| (start, count, total))
             .collect())
+        }).await
+    }
+
+    pub async fn task_id_for_call(
+        &self,
+        tenant_id: &str,
+        tool_call_id: &str,
+    ) -> Result<Option<String>, StorageError> {
+        self.metrics
+            .observe(Operation::TaskIdForCall, async {
+                Ok(sqlx::query_scalar!(
+                    "SELECT task_id FROM cost_events WHERE tenant_id = ? AND tool_call_id = ?",
+                    tenant_id,
+                    tool_call_id
+                )
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(storage_error)?
+                .flatten())
+            })
+            .await
+    }
+
+    pub async fn cost_summary_by_task(
+        &self,
+        tenant_id: &str,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<TaskCostSummary>, StorageError> {
+        self.metrics.observe(Operation::CostSummaryByTask, async {
+            let mut totals = BTreeMap::<(String, String), (u64, i128)>::new();
+            let mut rows = sqlx::query!("SELECT caller_subject, task_id AS \"task_id!: String\", cost_micro_cents FROM cost_events WHERE tenant_id = ? AND timestamp BETWEEN ? AND ? AND task_id IS NOT NULL", tenant_id, from, to).fetch(&self.pool);
+            while let Some(row) = rows.try_next().await.map_err(storage_error)? {
+                let (count, total) = totals.entry((row.caller_subject, row.task_id)).or_default();
+                *count = count.checked_add(1).ok_or_else(|| invalid("task call count exceeds u64"))?;
+                accumulate_cost(total, row.cost_micro_cents)?;
+            }
+            Ok(totals.into_iter().map(|((caller_subject, task_id), (calls, cost_micro_cents))| TaskCostSummary {
+                caller_subject, task_id, calls, cost_micro_cents,
+            }).collect())
         }).await
     }
 

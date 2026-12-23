@@ -3,7 +3,7 @@ mod observability;
 mod spans;
 pub use costs::{
     CostEventFilter, CostEventSelection, ServerConfig, SqliteCostSink, SqlitePricingConfigSource,
-    Tenant,
+    TaskCostSummary, Tenant,
 };
 pub use spans::{SpanRecord, SqliteSpanExporter};
 

@@ -87,9 +87,9 @@ async fn migrations_are_idempotent_and_default_tenant_exists() {
             .await
             .unwrap()
     };
-    assert_eq!(migrations().await, 3);
+    assert_eq!(migrations().await, 4);
     MIGRATOR.run(store.pool()).await.unwrap();
-    assert_eq!(migrations().await, 3);
+    assert_eq!(migrations().await, 4);
     assert_eq!(
         sqlx::query_scalar!("SELECT COUNT(*) AS \"count!: i64\" FROM tenants")
             .fetch_one(store.pool())

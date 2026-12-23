@@ -156,6 +156,11 @@ impl ToolSpan {
         }
     }
 
+    pub(crate) fn set_task_id(&mut self, task_id: &str) {
+        self.span
+            .set_attribute(KeyValue::new("mcp.task.id", task_id.to_owned()));
+    }
+
     pub(crate) fn correlate(&mut self, tool_call_id: &str) -> (String, String) {
         self.span
             .set_attribute(KeyValue::new("mcp.tool.call.id", tool_call_id.to_owned()));

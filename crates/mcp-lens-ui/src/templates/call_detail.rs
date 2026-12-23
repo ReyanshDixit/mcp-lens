@@ -101,7 +101,12 @@ fn trace_url(trace: &str) -> String {
     format!("/calls?{}", query.finish())
 }
 
-pub(crate) fn render(event: &CostEvent, spans: &[SpanRecord], trace_link: bool) -> Html {
+pub(crate) fn render(
+    event: &CostEvent,
+    spans: &[SpanRecord],
+    trace_link: bool,
+    task_id: Option<&str>,
+) -> Html {
     let pricing = event
         .pricing_model
         .as_ref()
@@ -120,6 +125,7 @@ pub(crate) fn render(event: &CostEvent, spans: &[SpanRecord], trace_link: bool) 
             section class="panel" aria-label="Tool call metadata" {
                 dl {
                     dt { "Tool call ID" } dd { (event.tool_call_id) }
+                    dt { "Task ID (client supplied)" } dd { (task_id.unwrap_or("Not supplied")) }
                     dt { "Tenant ID" } dd { (event.tenant_id) }
                     dt { "Trace ID" } dd { (event.trace_id.as_deref().unwrap_or("Not available")) }
                     dt { "Span ID" } dd { (event.span_id.as_deref().unwrap_or("Not available")) }

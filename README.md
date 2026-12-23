@@ -485,6 +485,30 @@ Malformed annotations (wrong field types or structure) and unsupported currencie
 
 The request metadata `params._meta.identity` object takes precedence over HTTP headers `X-Caller-Subject`, `X-Caller-Email`, `X-Caller-Role`. Missing or empty subject becomes `anonymous`; email and role are optional. This is self-asserted attribution, not verified identity. The gateway does not correlate callers to an authenticated user itself.
 
+### Task correlation
+
+Supply the same opaque `params._meta.task_id` on each tool call belonging to a logical user request or task. For example:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "method": "tools/call",
+  "params": {
+    "name": "search",
+    "_meta": {
+      "identity": {"subject": "service-a"},
+      "task_id": "request-8c64"
+    }
+  }
+}
+```
+
+The optional ID must be 1-128 ASCII letters, digits, hyphens, underscores, dots or colons. Missing or invalid IDs leave the cost observation ungrouped; they do not fail a call. Use random opaque identifiers, not request text, credentials, email addresses, or personal information. The gateway persists valid IDs alongside cost events and as the custom span attribute `mcp.task.id`; they are not Prometheus labels or authentication credentials. Normal MCP metadata forwarding still applies.
+
+The cost dashboard's **By task** table groups observed calls by caller subject and task ID across sessions and servers in the selected time window. Call detail also shows the provided ID. Reuse the ID consistently for one task, with a stable caller subject; distinct caller subjects are not merged. Metadata is self-asserted and may collide or be spoofed; trusted clients or authenticated ingress must control these fields. A task can cross time ranges, and missing, failed-to-persist, or expired observations make totals partial. No task completion event or exactly-once billing semantics are inferred. Historical calls without task IDs remain readable and are excluded from the task table. Startup applies the append-only 0004 SQLite migration; back up an existing database before upgrading and use that backup if reverting to a binary that predates the migration.
+
+
 ### Tools backed by an LLM
 
 mcp-lens observes the MCP request/response boundary only. It cannot see an embedding model, completion API, summarization call or any other LLM operation that a downstream tool performs inside its implementation. It neither intercepts the tool's HTTP requests to an LLM provider nor infers prompt/completion token counts. Accurate per-token or explicit cost attribution requires the downstream server to participate by reporting trusted counts or a total. Fixed and Duration models are approximations; a Token model without the annotations produces a warning and zero cost. This is a structural limitation, not a promise of future automatic token detection.

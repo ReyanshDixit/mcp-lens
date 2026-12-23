@@ -25,9 +25,11 @@ pub(crate) enum Operation {
     SpanByTraceId,
     RecordSpans,
     RetainBefore,
+    TaskIdForCall,
+    CostSummaryByTask,
 }
 
-const LABELS: [&str; 19] = [
+const LABELS: [&str; 21] = [
     "record_cost_event",
     "refresh_pricing",
     "record_request_span",
@@ -47,6 +49,8 @@ const LABELS: [&str; 19] = [
     "span_by_trace_id",
     "record_spans",
     "retain_before",
+    "task_id_for_call",
+    "cost_summary_by_task",
 ];
 
 #[derive(Debug, Default)]
