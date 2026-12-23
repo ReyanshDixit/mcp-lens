@@ -4,7 +4,7 @@ use std::{
     fmt::Write,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
 use tokio::sync::watch;
@@ -59,6 +59,7 @@ struct Inner {
     forced: watch::Sender<bool>,
     connections: watch::Sender<Connections>,
     cancelled_count: AtomicUsize,
+    otlp_export_failures: AtomicU64,
     series: Mutex<BTreeMap<(String, String), Series>>,
 }
 
@@ -107,6 +108,7 @@ impl Operations {
             })
             .0,
             cancelled_count: AtomicUsize::new(0),
+            otlp_export_failures: AtomicU64::new(0),
             series: Mutex::new(BTreeMap::new()),
         }))
     }
@@ -286,12 +288,30 @@ impl Operations {
         }
     }
 
+    pub fn record_otlp_export_failure(&self) {
+        let _ =
+            self.0
+                .otlp_export_failures
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                    Some(count.saturating_add(1))
+                });
+    }
+
+    pub fn otlp_export_failures(&self) -> u64 {
+        self.0.otlp_export_failures.load(Ordering::Relaxed)
+    }
+
     pub fn prometheus(&self) -> String {
         let mut output = String::new();
         let _ = writeln!(
             output,
             "# TYPE mcp_lens_inflight_requests gauge\nmcp_lens_inflight_requests {}",
             self.inflight()
+        );
+        let _ = writeln!(
+            output,
+            "# TYPE mcp_lens_otlp_export_failures_total counter\nmcp_lens_otlp_export_failures_total {}",
+            self.otlp_export_failures()
         );
         output.push_str("# TYPE mcp_lens_admission_rejected_total counter\n");
         {

@@ -1,5 +1,6 @@
 mod config;
 mod operational;
+mod otlp_metrics;
 mod persistence;
 mod routing;
 use axum::{
@@ -312,7 +313,10 @@ async fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Se
                 config.observability.sampling_ratio,
             )
         })
-        .with_batch_exporter(exporter)
+        .with_batch_exporter(otlp_metrics::CountingExporter::new(
+            exporter,
+            operations.clone(),
+        ))
         .with_batch_exporter(mcp_lens_storage_sqlite::SqliteSpanExporter::new(&store))
         .build();
     let mut routes = Vec::with_capacity(servers.len());

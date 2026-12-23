@@ -1,0 +1,106 @@
+groups:
+  - name: mcp-lens
+    interval: 30s
+    rules:
+      - alert: McpLensReadinessDown
+        expr: |
+          up{job="mcp-lens"} == 0
+          or probe_success{job="mcp-lens-readiness"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "mcp-lens target is unavailable"
+          description: "Scrape or readiness probe for {{ $labels.instance }} ({{ $labels.job }}) failed for 2 minutes."
+          runbook_url: "https://github.com/ReyanshDixit/mcp-lens/blob/main/docs/runbooks/McpLensReadinessDown.md"
+
+      - alert: McpLensHighErrorRate
+        expr: |
+          (
+            sum by (job, instance, server) (rate(mcp_lens_tool_calls_total{job="mcp-lens",status=~"error|timeout"}[5m]))
+            /
+            sum by (job, instance, server) (rate(mcp_lens_tool_calls_total{job="mcp-lens"}[5m]))
+          ) > 0.05
+          and on (job, instance, server)
+          sum by (job, instance, server) (rate(mcp_lens_tool_calls_total{job="mcp-lens"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "mcp-lens tool error rate above 5%"
+          description: "More than 5% of completed calls to {{ $labels.server }} on {{ $labels.instance }} were errors or timeouts over 5 minutes."
+          runbook_url: "https://github.com/ReyanshDixit/mcp-lens/blob/main/docs/runbooks/McpLensHighErrorRate.md"
+
+      - alert: McpLensHighP95Latency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (job, instance, server, le) (rate(mcp_lens_request_duration_seconds_bucket{job="mcp-lens"}[5m]))
+          ) > 2
+          and on (job, instance, server)
+          sum by (job, instance, server) (rate(mcp_lens_request_duration_seconds_count{job="mcp-lens"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "mcp-lens p95 latency above 2 seconds"
+          description: "Estimated p95 call duration for {{ $labels.server }} on {{ $labels.instance }} exceeded 2 seconds over 5 minutes."
+          runbook_url: "https://github.com/ReyanshDixit/mcp-lens/blob/main/docs/runbooks/McpLensHighP95Latency.md"
+
+      - alert: McpLensAdmissionRejections
+        expr: |
+          sum by (job, instance, server, reason) (increase(mcp_lens_admission_rejected_total{job="mcp-lens"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "mcp-lens rejected tool admission"
+          description: "Admission rejections increased for {{ $labels.server }} on {{ $labels.instance }} ({{ $labels.reason }}) over 5 minutes."
+          runbook_url: "https://github.com/ReyanshDixit/mcp-lens/blob/main/docs/runbooks/McpLensAdmissionRejections.md"
+
+      - alert: McpLensStorageErrors
+        expr: |
+          sum by (job, instance, operation) (increase(mcp_lens_storage_errors_total{job="mcp-lens"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "mcp-lens storage errors increased"
+          description: "Storage operation {{ $labels.operation }} on {{ $labels.instance }} recorded an error over 5 minutes."
+          runbook_url: "https://github.com/ReyanshDixit/mcp-lens/blob/main/docs/runbooks/McpLensStorageErrors.md"
+
+      - alert: McpLensOtlpExportFailures
+        expr: |
+          sum by (job, instance) (increase(mcp_lens_otlp_export_failures_total{job="mcp-lens"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "mcp-lens OTLP export failures increased"
+          description: "OTLP export attempts failed on {{ $labels.instance }} over 5 minutes."
+          runbook_url: "https://github.com/ReyanshDixit/mcp-lens/blob/main/docs/runbooks/McpLensOtlpExportFailures.md"
+
+      - alert: McpLensRetentionJobFailed
+        expr: |
+          sum by (job, instance) (increase(mcp_lens_retention_runs_total{job="mcp-lens",status="error"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "mcp-lens retention job failed"
+          description: "A retention attempt failed on {{ $labels.instance }} over 5 minutes."
+          runbook_url: "https://github.com/ReyanshDixit/mcp-lens/blob/main/docs/runbooks/McpLensRetentionJobFailed.md"
+
+      - alert: McpLensDiskUsageHigh
+        expr: |
+          (
+            100 * (
+              1 -
+              node_filesystem_avail_bytes{job="mcp-lens-node",mountpoint=~"/data|/var/lib/mcp-lens",fstype!~"tmpfs|devtmpfs|overlay|squashfs"}
+              /
+              node_filesystem_size_bytes{job="mcp-lens-node",mountpoint=~"/data|/var/lib/mcp-lens",fstype!~"tmpfs|devtmpfs|overlay|squashfs"}
+            )
+          ) > 85
+          and
+          node_filesystem_size_bytes{job="mcp-lens-node",mountpoint=~"/data|/var/lib/mcp-lens",fstype!~"tmpfs|devtmpfs|overlay|squashfs"} > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "mcp-lens database filesystem above 85% utilization"
+          description: "Available filesystem capacity at {{ $labels.mountpoint }} on {{ $labels.instance }} stayed below 15% for 10 minutes (external node exporter)."
+          runbook_url: "https://github.com/ReyanshDixit/mcp-lens/blob/main/docs/runbooks/McpLensDiskUsageHigh.md"

@@ -491,6 +491,10 @@ mcp-lens observes the MCP request/response boundary only. It cannot see an embed
 
 <h2 align="center">Operations</h2>
 
+mcp-lens is self-hosted; operators own their own on-call. This documentation is an operational baseline, not a 24/7 SOC guarantee.
+
+Start with the [operations guide](docs/operations.md), [Prometheus rules and Grafana dashboard](docs/alerting/), [alert runbooks](docs/runbooks/), and [weekly security review script](scripts/weekly-review.sh).
+
 ### Health, readiness and metrics
 
 | Endpoint | Semantics |
@@ -509,8 +513,11 @@ The instruments are:
 | `mcp_lens_request_duration_seconds` | Histogram | `server`, `tool`; bucket series also `le`; count and sum included |
 | `mcp_lens_inflight_requests` | Gauge | No labels; aggregate across all servers |
 | `mcp_lens_admission_rejected_total` | Counter | `server`, `reason` (global_limit, per_server_limit, shutting_down) |
+| `mcp_lens_storage_errors_total` | Counter | `operation` (bounded storage operation names) |
+| `mcp_lens_retention_runs_total` | Counter | `status` (success, error); completed scheduled passes |
+| `mcp_lens_otlp_export_failures_total` | Counter | No labels; failed OTLP export invocations, not failed spans |
 
-Tool-metric label pairs are capped (1024 normal series, excess grouped into `_other`); counters reset on restart and may lag responses briefly. Scrape through trusted monitoring ingress. Record latency, error, timeouts and persistence failure warnings; alert on unavailable enabled servers even when global readiness is 200.
+Tool-metric label pairs are capped (1024 normal series, excess grouped into `_other`); counters reset on restart and may lag responses briefly. Storage counters cover failed or cancelled operations, not each internal contention retry. The retention counter includes deadline failures but excludes passes interrupted by intentional shutdown. OTLP export failures count terminal export errors reported by the SDK, not internal retries, partial-success responses, dropped batches, or individual spans. Scrape through trusted monitoring ingress. Record latency, error, timeouts and persistence failure warnings; alert on unavailable enabled servers even when global readiness is 200.
 
 Enabled servers are probed concurrently during startup with a real initialization handshake bounded by the smaller of the configured downstream deadline and two seconds, then an explicit close attempt with a separate 100 ms bound. A route last known down is rechecked on request; it returns 503 if unavailable. Actual client connections are independent and lazy per session. Probe status is not continuous health monitoring; established sessions can fail afterward.
 
