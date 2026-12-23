@@ -2,7 +2,6 @@ name: CI
 on:
   push:
   pull_request:
-    branches: [main]
   schedule:
     - cron: "17 2 * * *"
 permissions:
@@ -11,15 +10,32 @@ jobs:
   rust:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
       - run: rustup show
       - run: cargo fetch --locked
       - run: cargo fmt --all --check
       - run: cargo build --release --workspace --locked --frozen
-      - name: Test workspace once
-        run: cargo test --workspace --locked --frozen
+      - run: bash scripts/count-tests.sh
+      - name: Test workspace (run 1)
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --workspace --locked --frozen 2>&1 | tee "$RUNNER_TEMP/test-run-1.log"
+          bash scripts/count-tests.sh "$RUNNER_TEMP/test-run-1.log"
+      - name: Test workspace (run 2)
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --workspace --locked --frozen 2>&1 | tee "$RUNNER_TEMP/test-run-2.log"
+          bash scripts/count-tests.sh "$RUNNER_TEMP/test-run-2.log"
+      - name: Smoke 1 - native downstream and gateway
+        run: bash scripts/run-stability-smokes.sh 1
+      - name: Smoke 2 - multi-server isolation
+        run: bash scripts/run-stability-smokes.sh 2
+      - name: Smoke 3 - bounded graceful shutdown
+        run: bash scripts/run-stability-smokes.sh 3
       - run: cargo clippy --workspace --all-targets --locked --frozen -- -D warnings
   audit:
     runs-on: ubuntu-latest
@@ -46,3 +62,52 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: scripts/test-release-scripts.sh
+
+  doc-coverage:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - run: bash scripts/check-doc-coverage.sh
+      - run: bash scripts/check-endpoint-coverage.sh
+      - run: bash scripts/check-doc-coverage.test.sh
+      - run: bash scripts/check-endpoint-coverage.test.sh
+      - run: bash scripts/check-stability-contract.test.sh
+      - name: Check stability contract against prior revision
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
+            if [[ "$EVENT_NAME" == push && "$BASE_SHA" =~ ^0+$ ]]; then
+              BASE_SHA=HEAD
+            else
+              echo "Missing comparison revision" >&2
+              exit 1
+            fi
+          elif [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "$BASE_SHA^{commit}"; then
+            echo "Invalid or unavailable comparison revision: $BASE_SHA" >&2
+            exit 1
+          fi
+          bash scripts/check-stability-contract.sh "$BASE_SHA"
+  sbom:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install pinned Syft release
+        run: |
+          bash scripts/install-security-tool.sh syft "$RUNNER_TEMP/security-tools"
+          echo "$RUNNER_TEMP/security-tools" >> "$GITHUB_PATH"
+      - name: Generate and validate CycloneDX SBOM
+        run: bash scripts/generate-sbom.sh "$RUNNER_TEMP/sbom.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcp-lens-cyclonedx-sbom
+          path: ${{ runner.temp }}/sbom.json
+          if-no-files-found: error

@@ -9,7 +9,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.100.1-000000?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![SQLite](https://img.shields.io/badge/SQLite-3-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 [![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-OTLP-425CC7?style=flat-square&logo=opentelemetry&logoColor=white)](https://opentelemetry.io/)
-[![Docker](https://img.shields.io/badge/Docker-distroless%20nonroot-2496ED?style=flat-square&logo=docker&logoColor=white)](Dockerfile)
+[![Docker](https://img.shields.io/badge/Docker-minimal%20nonroot-2496ED?style=flat-square&logo=docker&logoColor=white)](Dockerfile)
 [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-6E56CF?style=flat-square)](https://modelcontextprotocol.io/)
 
 </div>
@@ -218,7 +218,7 @@ docker run --rm --name mcp-lens -p 127.0.0.1:8080:8080 \
   mcp-lens
 ```
 
-The Dockerfile builds a locked release binary in a Rust builder image and runs it in non-root distroless Debian 12. The gateway listens on all container interfaces, but the host port mapping above binds to loopback. On a fresh database without configured prices, unannotated calls record zero cost with a warning. See Operations for mounting a full TOML configuration, networking, persistence and health checks. The release workflow is configured to publish verified multi-platform GHCR images; no candidate image has been verified or published yet.
+The Dockerfile builds a locked release binary in a Rust builder image and runs it in the non-root, digest-pinned [Chainguard glibc-dynamic](https://images.chainguard.dev/directory/image/glibc-dynamic/overview) runtime. The native binary remains GNU/Linux compatible, with CA certificates and the required runtime libraries. The gateway listens on all container interfaces, but the host port mapping above binds to loopback. On a fresh database without configured prices, unannotated calls record zero cost with a warning. See Operations for mounting a full TOML configuration, networking, persistence and health checks. The release workflow is configured to publish verified multi-platform GHCR images; no candidate image has been verified or published yet.
 
 ### Release binary installation
 
@@ -300,7 +300,7 @@ Set one or more `[[servers]]` entries to enabled. Each name must contain 1-64 AS
 
 | Request | Behavior |
 | --- | --- |
-| `/mcp/local-tools` | Routes only to the selected enabled server. Session IDs and capability negotiation are isolated by server. |
+| `/mcp/{server}` | Routes only to the selected enabled server (for example, `/mcp/local-tools`). Session IDs and capability negotiation are isolated by server. |
 | `/mcp` (one enabled server) | Alias sharing the named server's session manager. |
 | `/mcp` (multiple enabled servers) | HTTP 404 JSON, error `multiple_servers`; use a named endpoint. |
 | `/mcp` (no enabled server) | Router returns 404 `not_configured`; normal gateway startup rejects this config. |
@@ -475,7 +475,8 @@ mcp-lens observes the MCP request/response boundary only. It cannot see an embed
 
 | Endpoint | Semantics |
 | --- | --- |
-| `GET /healthz` | HTTP 200 when process serves requests. No storage or downstream checks. Legacy `GET /health` returns 204. |
+| `GET /healthz` | HTTP 200 when process serves requests. No storage or downstream checks. |
+| `GET /health` | Legacy liveness endpoint; HTTP 204. |
 | `GET /readyz` | HTTP 200 JSON when initialized, accepting work, the configured server registry is loaded with an enabled server, and SQLite returns the default tenant within 250 ms. Otherwise 503. Per-server array lists `up`, `down` or `disabled`; failed enabled probes appear as `downstream:<name>` checks without themselves forcing the whole gateway unready. |
 | `GET /metrics` | Prometheus text (version 0.0.4; cache-control no-store). |
 
@@ -535,7 +536,7 @@ docker run --rm --name mcp-lens -p 127.0.0.1:8080:8080 \
   mcp-lens --config /data/mcp-lens.toml
 ```
 
-Run the command after building the image and replacing the source-tree Python fixture with actual container-accessible downstreams. The mounted file must be readable by UID/GID 65532. The named volume stores the database; do not remove it accidentally. If the downstream and collector belong to a Docker network, attach the gateway to that existing network and use their service names/ports. `127.0.0.1` inside a container refers to that container; do not use the host loopback URL for an external downstream. Stdio deployments must supply a compatible downstream executable and its dependencies separately; the distroless image has no shell or Python interpreter.
+Run the command after building the image and replacing the source-tree Python fixture with actual container-accessible downstreams. The mounted file must be readable by UID/GID 65532. The named volume stores the database; do not remove it accidentally. If the downstream and collector belong to a Docker network, attach the gateway to that existing network and use their service names/ports. `127.0.0.1` inside a container refers to that container; do not use the host loopback URL for an external downstream. Stdio deployments must supply a compatible downstream executable and its dependencies separately; the minimal runtime image has no shell or Python interpreter.
 
 While the container is running, its built-in healthcheck executes the gateway's CLI against configured port /healthz. You can invoke the same check directly:
 
@@ -672,10 +673,12 @@ cargo deny --locked fetch db index
 cargo deny --locked --frozen check
 ```
 
-The CI workspace test suite runs once per applicable CI workflow; Docker
-smoke tests run separately on both Linux architectures. The dependency
-policy in `deny.toml` is enforced by cargo-deny on pushes, pull requests,
-and the scheduled security check.
+The CI workspace test suite runs twice per applicable workflow, with at
+least 90 passed tests required independently per run. Native smoke checks,
+configuration/endpoint documentation coverage, stability contract, SBOM
+and both Linux Docker smoke and security scans are required for review.
+The dependency policy in `deny.toml` is enforced by cargo-deny on pushes,
+pull requests, and the scheduled security check. See [stability gates](docs/stability-gates.md).
 
 The native release matrix targets x86-64/AArch64 Linux GNU and macOS, with SHA256SUMS for all four binaries. Follow the [release runbook](docs/release-runbook.md) and [withdrawal and rollback guide](docs/rollback.md); do not tag stable until the candidate on the same commit passes the complete verification gate.
 

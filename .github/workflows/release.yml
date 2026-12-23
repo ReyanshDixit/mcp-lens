@@ -109,6 +109,15 @@ jobs:
           image="ghcr.io/reyanshdixit/mcp-lens:$GITHUB_REF_NAME"
           scripts/docker-smoke.sh "$image" linux/amd64
           scripts/docker-smoke.sh "$image" linux/arm64
+      - name: Install pinned Trivy release
+        run: |
+          bash scripts/install-security-tool.sh trivy "$RUNNER_TEMP/security-tools"
+          echo "$RUNNER_TEMP/security-tools" >> "$GITHUB_PATH"
+      - name: Scan both exact local image platforms before publication
+        run: |
+          image="ghcr.io/reyanshdixit/mcp-lens:$GITHUB_REF_NAME"
+          bash scripts/scan-container.sh "$image" linux/amd64
+          bash scripts/scan-container.sh "$image" linux/arm64
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io

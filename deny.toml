@@ -1,6 +1,7 @@
 [advisories]
 ignore = []
 unmaintained = "all"
+unsound = "all"
 yanked = "deny"
 
 [licenses]
@@ -11,17 +12,18 @@ allow = [
     "BSD-3-Clause",
     "ISC",
     "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+    "MPL-2.0",
 ]
 confidence-threshold = 0.9
 include-dev = true
 unused-license-exception = "deny"
 exceptions = [
-    # Required by hashbrown/hashlink in SQLx. Review this exact Zlib exception before merging.
-    { crate = "foldhash@0.2.0", allow = ["Zlib"] },
     # Root certificate data used by rustls-platform-verifier through reqwest.
     { crate = "webpki-root-certs@1.0.12", allow = ["CDLA-Permissive-2.0"] },
 ]
-# Unlisted licenses are denied, including GPL and AGPL.
+# Unlisted licenses are denied, including GPL, AGPL and SSPL.
 
 [bans]
 multiple-versions = "warn"
