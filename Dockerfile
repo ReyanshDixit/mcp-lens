@@ -3,10 +3,12 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY .sqlx ./.sqlx
 COPY crates ./crates
-RUN cargo build --locked --release --package mcp-lens-gateway \
+RUN cargo fetch --locked \
+    && cargo build --locked --frozen --release --package mcp-lens-gateway \
     && mkdir -p /data
 
 FROM gcr.io/distroless/cc-debian12:nonroot
+LABEL org.opencontainers.image.source="https://github.com/ReyanshDixit/mcp-lens"
 COPY --from=build /src/target/release/mcp-lens-gateway /usr/local/bin/mcp-lens-gateway
 COPY --from=build --chown=65532:65532 /data /data
 WORKDIR /data

@@ -31,7 +31,7 @@ jobs:
           sha=$(git rev-parse HEAD)
           git fetch origin refs/heads/main:refs/remotes/origin/main
           git merge-base --is-ancestor "$sha" origin/main
-          version=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "mcp-lens-gateway"))')
+          version=$(cargo metadata --locked --frozen --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "mcp-lens-gateway"))')
           mode=$(scripts/verify-release-tag.sh "$GITHUB_REF_NAME" "$version")
           ci=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&branch=main&event=push&per_page=100")
           jq -e --arg sha "$sha" 'any(.[] .workflow_runs[]; .head_sha == $sha and .head_branch == "main" and .event == "push" and .conclusion == "success")' <<< "$ci"
@@ -69,7 +69,8 @@ jobs:
         run: |
           [[ "$(rustc -vV | sed -n 's/^host: //p')" == "$TARGET" ]]
           rustup target add "$TARGET"
-          cargo build --locked --release --package mcp-lens-gateway --target "$TARGET"
+          cargo fetch --locked --target "$TARGET"
+          cargo build --locked --frozen --release --package mcp-lens-gateway --target "$TARGET"
           mkdir -p artifacts
           binary="artifacts/mcp-lens-$TARGET"
           cp "target/$TARGET/release/mcp-lens-gateway" "$binary"
