@@ -8,6 +8,10 @@ single Rust gateway binary. Downstream tools are separate executables or
 HTTP services; they may access networks or paid providers. The gateway
 does not contain or run an LLM itself.
 
+## LinkedIn warm-up
+
+The separate [five-week LinkedIn strategy](linkedin/README.md) builds context before the 48-hour launch. Keep the LinkedIn release announcement for week five and only after the release and audience gates pass. Do not publish duplicate announcements.
+
 ## Release gate before hour zero
 
 At preparation on 2026-12-23, the repository had no published tags or
