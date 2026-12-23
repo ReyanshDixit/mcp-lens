@@ -142,3 +142,37 @@ async fn monetary_aggregates_preserve_exact_totals_above_i64_max() {
         MetricsSummary::default()
     );
 }
+
+#[tokio::test]
+async fn task_totals_preserve_exact_wide_costs_and_exclude_untagged_calls() {
+    use mcp_lens_core::{cost::TaskId, pricing::PricingModel};
+    let store = SqliteStore::open_with_max(":memory:", 2).await.unwrap();
+    let sink = SqliteCostSink::new(&store);
+    let task = TaskId::parse("request-7").unwrap();
+    for index in 0..3 {
+        let mut event = crate::phase4_tests::event(index);
+        event.cost_micro_cents = i64::MAX;
+        event.pricing_model = Some(PricingModel::Fixed {
+            cost_micro_cents: i64::MAX,
+        });
+        sink.record_with_task_id(event, (index < 2).then_some(&task))
+            .await
+            .unwrap();
+    }
+    let rows = store
+        .cost_summary_by_task("default", i64::MIN, i64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].caller_subject, "alice");
+    assert_eq!(rows[0].task_id, "request-7");
+    assert_eq!(rows[0].calls, 2);
+    assert_eq!(rows[0].cost_micro_cents, 2 * i128::from(i64::MAX));
+    assert!(
+        store
+            .cost_summary_by_task("other", i64::MIN, i64::MAX)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

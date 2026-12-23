@@ -4,6 +4,7 @@ use super::{
 };
 use crate::{format::format_aggregate_micro_cents_to_usd, routes::TimeRange};
 use maud::{Html, html};
+use mcp_lens_storage_sqlite::TaskCostSummary;
 use std::collections::BTreeSet;
 
 fn table(title: &str, label: &str, rows: &[(String, i128)], total: i128) -> Html {
@@ -35,6 +36,7 @@ pub(crate) fn render(
     selected: Option<&str>,
     breakdowns: [&[(String, i128)]; 3],
     totals: [i128; 3],
+    tasks: &[TaskCostSummary],
 ) -> Html {
     page(
         "Cost",
@@ -56,6 +58,22 @@ pub(crate) fn render(
             @if let Some(server) = selected { p class="muted" { "Tools for server: " (server) } }
             (table("By tool","Tool",breakdowns[1],totals[1]))
             (table("By caller","Caller",breakdowns[2],totals[2]))
+            h2 { "By task" }
+            p class="muted" { "Client-supplied IDs grouped by caller. Observed calls in the selected range only; missing IDs are excluded. Completion is not inferred." }
+            @if tasks.is_empty() { (empty("No task IDs recorded in this time range")) }
+            @else {
+                div class="table-wrap" role="region" aria-label="By task" tabindex="0" {
+                    table {
+                        caption { "Observed task costs in the selected time range" }
+                        thead { tr { th scope="col" { "Caller" } th scope="col" { "Task ID" } th scope="col" class="num" { "Calls" } th scope="col" class="num" { "Cost (USD)" } } }
+                        tbody {
+                            @for task in tasks {
+                                tr { td { (task.caller_subject) } td { (task.task_id) } td class="num" { (task.calls) } td class="num" { (format_aggregate_micro_cents_to_usd(task.cost_micro_cents)) } }
+                            }
+                        }
+                    }
+                }
+            }
         },
     )
 }

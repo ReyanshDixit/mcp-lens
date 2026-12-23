@@ -126,7 +126,8 @@ async fn current_gateway_applies_missing_registry_migration_without_losing_costs
     assert_old_cost(&db).await;
     let mut conn = connect_read_only(&db).await;
     let migrated = migration_history(&mut conn).await;
-    assert_eq!(migrated.len(), 3);
+    assert_eq!(migrated.len(), 4);
+    assert_eq!(migrated[3].0, 4);
     assert_eq!(&migrated[..2], &history);
     assert_eq!(migrated[2].0, 3);
     assert!(!migrated[2].1.is_empty());
@@ -190,7 +191,17 @@ async fn historical_non_slug_registry_pricing_and_cost_survive_current_startup()
     let mut gateway = Gateway::start(directory.path(), &db, &fixture).await;
     assert_old_cost(&db).await;
     let mut conn = connect_read_only(&db).await;
-    assert_eq!(migration_history(&mut conn).await, history);
+    let migrated = migration_history(&mut conn).await;
+    assert_eq!(migrated.len(), 4);
+    assert_eq!(&migrated[..3], &history);
+    assert_eq!(migrated[3].0, 4);
+    let task_id: Option<String> = sqlx::query_scalar(
+        "SELECT task_id FROM cost_events WHERE tool_call_id = 'historical-call'",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(task_id, None);
     let registry: (String, String, String, i64) =
         sqlx::query_as("SELECT name,url,pricing_model_id,enabled FROM server_config WHERE name=?")
             .bind(LEGACY_SERVER)

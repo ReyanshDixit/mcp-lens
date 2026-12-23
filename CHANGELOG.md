@@ -24,6 +24,7 @@ the stable Git tag and verified release artifacts are published.
 
 - Session-aware MCP Streamable HTTP broker with stdio and Streamable HTTP downstreams, capability negotiation, unchanged JSON-RPC errors, and configurable call timeouts.
 - Per-tool-call OpenTelemetry spans, W3C trace context propagation, and correlated cost events.
+- Optional client-supplied task correlation, task IDs on call details, and observed cost totals by caller and task using an append-only SQLite migration.
 - Token, Fixed, and Duration pricing in integer USD micro-cents, downstream annotation precedence, and caller attribution.
 - SQLite persistence for spans, cost events, server registry and pricing, with migrations, transactional writes, retention and cached pricing lookup.
 - Server-rendered dashboard with summary, filtered and paginated calls, trace details, server configuration, and cost breakdowns.

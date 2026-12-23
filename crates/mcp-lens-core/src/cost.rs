@@ -80,6 +80,28 @@ pub struct CostEvent {
     pub tenant_id: String,
 }
 
+/// An optional opaque client-provided task correlation identifier.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskId(String);
+
+impl TaskId {
+    pub fn parse(value: &str) -> Option<Self> {
+        if value.is_empty()
+            || value.len() > 128
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+        {
+            return None;
+        }
+        Some(Self(value.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum CostError {
     #[error("pricing configuration error: {0}")]
@@ -91,6 +113,15 @@ pub enum CostError {
 #[async_trait]
 pub trait CostSink: Send + Sync {
     async fn record(&self, event: CostEvent) -> Result<(), CostError>;
+
+    /// Existing sinks without task support continue to record the original event.
+    async fn record_with_task_id(
+        &self,
+        event: CostEvent,
+        _task_id: Option<&TaskId>,
+    ) -> Result<(), CostError> {
+        self.record(event).await
+    }
 }
 
 #[async_trait]
@@ -188,6 +219,7 @@ pub struct CostAttributor {
 pub(crate) struct CostCall {
     tool_call_id: String,
     tool_name: String,
+    task_id: Option<TaskId>,
     caller: CallerIdentity,
     trace_id: Option<String>,
     span_id: Option<String>,
@@ -196,6 +228,9 @@ pub(crate) struct CostCall {
 impl CostCall {
     pub(crate) fn id(&self) -> &str {
         &self.tool_call_id
+    }
+    pub(crate) fn task_id(&self) -> Option<&TaskId> {
+        self.task_id.as_ref()
     }
     pub(crate) fn correlate(&mut self, trace_id: String, span_id: String) {
         self.trace_id = Some(trace_id);
@@ -286,6 +321,10 @@ impl CostAttributor {
         CostCall {
             tool_call_id: uuid::Uuid::new_v4().to_string(),
             tool_name: tool_name.into(),
+            task_id: meta
+                .get("task_id")
+                .and_then(Value::as_str)
+                .and_then(TaskId::parse),
             caller: CallerIdentity::extract(meta.get("identity"), headers),
             trace_id: None,
             span_id: None,
@@ -419,7 +458,13 @@ impl CostAttributor {
         if let Some(operations) = &self.operations {
             operations.record(&event);
         }
-        match timeout(self.sink_deadline, self.sink.record(event.clone())).await {
+        match timeout(
+            self.sink_deadline,
+            self.sink
+                .record_with_task_id(event.clone(), call.task_id.as_ref()),
+        )
+        .await
+        {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 tracing::warn!(server_name = %event.server_name, tool_name = %event.tool_name, tool_call_id = %event.tool_call_id, %error, "cost sink rejected event")
@@ -509,5 +554,29 @@ mod tests {
                 .get_version_num(),
             4
         );
+    }
+}
+
+#[cfg(test)]
+mod task_id_tests {
+    use super::TaskId;
+
+    #[test]
+    fn task_id_validation_is_bounded_and_opaque() {
+        for valid in ["request-7", "abc_123", "task:1.2"] {
+            assert_eq!(TaskId::parse(valid).unwrap().as_str(), valid);
+        }
+        assert!(TaskId::parse(&"x".repeat(128)).is_some());
+        for invalid in [
+            "",
+            "with space",
+            "a/b",
+            "user@example.com",
+            "line\nfeed",
+            "non-ascii-\u{00e9}",
+        ] {
+            assert!(TaskId::parse(invalid).is_none());
+        }
+        assert!(TaskId::parse(&"x".repeat(129)).is_none());
     }
 }

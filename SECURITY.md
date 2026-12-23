@@ -24,7 +24,11 @@ No response-time or remediation-time guarantee is made.
 mcp-lens is not an authentication or authorization boundary. Run it behind
 an authenticated TLS reverse proxy, restrict access to the MCP and operator
 endpoints, and use trusted downstream servers and annotations. Protect
-database files, configuration and logs from unauthorized access. See the
+database files, configuration and logs from unauthorized access. Review
+stdio downstream packages, skill files and scripts before installing or
+executing them; unexpected install-time downloads are a warning sign. Pin
+trusted sources and run with least privilege. The gateway does not sandbox
+or audit those installs. See the
 [README](README.md) for deployment guidance and known limitations.
 
 ## Supported release versions
