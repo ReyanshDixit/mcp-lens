@@ -95,6 +95,7 @@ async fn rpc(
 fn response_result(tool: &str) -> Value {
     let mut result = json!({"content":[{"type":"text","text":tool}]});
     match tool {
+        "oversized" => result["content"][0]["text"] = json!("x".repeat(1024)),
         "annotated" => result["_meta"] = json!({"cost":{"total_micro_cents":30,"currency":"USD"}}),
         "tokens" => {
             result["_meta"] =
@@ -558,4 +559,62 @@ async fn unexpected_tool_result_records_error_not_success() {
         opentelemetry::trace::Status::Error { .. }
     ));
     server.abort();
+}
+
+#[tokio::test]
+async fn oversized_result_returns_error_and_records_error_observations() {
+    let (http, task) = http_downstream().await;
+    for downstream in [http, stdio_downstream()] {
+        let exporter = InMemorySpanExporter::default();
+        let provider = SdkTracerProvider::builder()
+            .with_sampler(opentelemetry_sdk::trace::Sampler::AlwaysOn)
+            .with_simple_exporter(exporter.clone())
+            .build();
+        let sink = Arc::new(InMemoryCostSink::default());
+        let cost = CostAttributor::new(
+            "configured-server",
+            source(PricingModel::Fixed {
+                cost_micro_cents: 42,
+            }),
+            sink.clone(),
+        );
+        let app = build_operational_app(
+            GatewayState {
+                store: Arc::new(SqliteStore::open(":memory:").await.unwrap()),
+                rate_microusd: None,
+                http: HttpConfig::new("/mcp".into(), 8080).unwrap(),
+                broker: BrokerConfig {
+                    downstream,
+                    timeout: Duration::from_secs(3),
+                    tracer: provider.tracer("payload-test"),
+                },
+            },
+            cost.clone(),
+            Operations::with_payload_limit(1024, 256, 256),
+        );
+        let session = initialize(&app).await;
+        let response = tool(&app, &session, 2, "oversized", None, &[]).await;
+        assert_eq!(
+            response["error"],
+            json!({
+                "code": -32005,
+                "message": "Downstream tool result exceeds maximum payload size"
+            })
+        );
+        let recovered = tool(&app, &session, 3, "small", None, &[]).await;
+        assert_eq!(recovered["result"]["content"][0]["text"], "small");
+        let events = recorded(&sink, &cost, 2).await;
+        assert_eq!(events["oversized"].status, CallStatus::Error);
+        assert_eq!(events["oversized"].cost_micro_cents, 42);
+        assert_eq!(events["small"].status, CallStatus::Ok);
+        let spans = exporter.get_finished_spans().unwrap();
+        assert_eq!(spans.len(), 2);
+        assert_eq!(
+            spans[0].status,
+            opentelemetry::trace::Status::error(
+                "Downstream tool result exceeds maximum payload size"
+            )
+        );
+    }
+    task.abort();
 }

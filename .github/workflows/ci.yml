@@ -111,3 +111,56 @@ jobs:
           name: mcp-lens-cyclonedx-sbom
           path: ${{ runner.temp }}/sbom.json
           if-no-files-found: error
+
+  fault-injection:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - run: cargo fetch --locked
+      - run: cargo test -p mcp-lens-gateway --test fault_injection --locked --frozen
+
+  cache-and-crash:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - run: cargo fetch --locked
+      - run: cargo test -p mcp-lens-gateway --test cache_validation --test crash_recovery --test upgrade_path --locked --frozen
+
+  security-checks:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      MCP_LENS_SECURITY_IMAGE: mcp-lens:local
+      MCP_LENS_SECURITY_REPORT_DIR: ${{ runner.temp }}/security-report
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - run: cargo fetch --locked
+      - run: cargo build --release --locked --frozen -p mcp-lens-gateway
+      - run: cargo install cargo-audit --version 0.23.0 --locked
+      - run: cargo install cargo-deny --version 0.22.3 --locked
+      - name: Install pinned Trivy release
+        run: |
+          bash scripts/install-security-tool.sh trivy "$RUNNER_TEMP/security-tools"
+          echo "$RUNNER_TEMP/security-tools" >> "$GITHUB_PATH"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v5
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: mcp-lens:local
+      - run: bash scripts/security-checks.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mcp-lens-security-report
+          path: ${{ runner.temp }}/security-report
+          if-no-files-found: warn

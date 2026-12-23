@@ -22,6 +22,8 @@ for line in sys.stdin:
             response["error"] = {"code": -32123, "message": "original error", "data": {"detail": "unchanged"}}
         else:
             result = {"content": [{"type": "text", "text": tool}]}
+            if tool == "oversized":
+                result["content"][0]["text"] = "x" * 1024
             costs = {
                 "annotated": {"total_micro_cents": 30},
                 "malformed": {"total_micro_cents": "wrong"},

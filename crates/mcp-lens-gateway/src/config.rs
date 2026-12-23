@@ -98,11 +98,13 @@ impl Default for Shutdown {
 #[serde(default, deny_unknown_fields)]
 pub struct Timeout {
     pub downstream_ms: u64,
+    pub http_header_ms: u64,
 }
 impl Default for Timeout {
     fn default() -> Self {
         Self {
             downstream_ms: 30_000,
+            http_header_ms: 30_000,
         }
     }
 }
@@ -111,12 +113,14 @@ impl Default for Timeout {
 pub struct Limits {
     pub max_inflight: usize,
     pub max_inflight_per_server: usize,
+    pub max_payload_bytes: usize,
 }
 impl Default for Limits {
     fn default() -> Self {
         Self {
             max_inflight: 1024,
             max_inflight_per_server: 256,
+            max_payload_bytes: mcp_lens_core::operations::DEFAULT_MAX_PAYLOAD_BYTES,
         }
     }
 }
@@ -438,6 +442,11 @@ impl Config {
             "positive u64 integer"
         );
         override_value!(
+            config.timeout.http_header_ms,
+            "MCP_LENS_HTTP_HEADER_TIMEOUT_MS",
+            "positive u64 integer"
+        );
+        override_value!(
             config.limits.max_inflight,
             "MCP_LENS_MAX_INFLIGHT",
             "positive integer"
@@ -445,6 +454,11 @@ impl Config {
         override_value!(
             config.limits.max_inflight_per_server,
             "MCP_LENS_MAX_INFLIGHT_PER_SERVER",
+            "positive integer"
+        );
+        override_value!(
+            config.limits.max_payload_bytes,
+            "MCP_LENS_MAX_PAYLOAD_BYTES",
             "positive integer"
         );
         if let Some(value) = env("MCP_LENS_HTTP_RATE_MICROUSD")? {
@@ -552,6 +566,11 @@ impl Config {
             self.timeout.downstream_ms,
             Duration::from_millis(self.timeout.downstream_ms),
         )?;
+        positive_timer(
+            "timeout.http_header_ms",
+            self.timeout.http_header_ms,
+            Duration::from_millis(self.timeout.http_header_ms),
+        )?;
         if self.limits.max_inflight == 0 {
             return Err(invalid("limits.max_inflight", 0, "positive integer"));
         }
@@ -561,6 +580,9 @@ impl Config {
                 0,
                 "positive integer",
             ));
+        }
+        if self.limits.max_payload_bytes == 0 {
+            return Err(invalid("limits.max_payload_bytes", 0, "positive integer"));
         }
         if !(0.0..=1.0).contains(&self.observability.sampling_ratio) {
             return Err(invalid(

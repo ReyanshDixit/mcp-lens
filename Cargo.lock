@@ -1149,6 +1149,8 @@ dependencies = [
  "async-trait",
  "axum",
  "futures",
+ "hyper",
+ "hyper-util",
  "mcp-lens-core",
  "mcp-lens-storage-sqlite",
  "mcp-lens-ui",

@@ -2,12 +2,18 @@
 use super::Downstream;
 use super::{HttpConfig, SqliteStore, routing::ServerHealth};
 use axum::{Json, Router, extract::State, http::StatusCode, response::IntoResponse, routing::get};
+use hyper::server::conn::http1;
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
 use mcp_lens_core::operations::Operations;
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
 use tokio::{
     net::TcpListener,
-    sync::oneshot,
+    sync::{oneshot, watch},
+    task::JoinSet,
     time::{Instant, timeout, timeout_at},
 };
 
@@ -132,21 +138,78 @@ pub(crate) async fn wait_for_grace(operations: &Operations, grace: Duration) -> 
     }
 }
 
+async fn serve_http(
+    listener: TcpListener,
+    app: Router,
+    header_timeout: Duration,
+    mut stopped: oneshot::Receiver<()>,
+) -> std::io::Result<()> {
+    let (shutdown, _) = watch::channel(false);
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut stopped => break,
+            result = connections.join_next(), if !connections.is_empty() => {
+                if let Some(Err(error)) = result {
+                    tracing::warn!(%error, "HTTP connection task failed");
+                }
+            }
+            result = listener.accept() => {
+                let (stream, _) = match result {
+                    Ok(connection) => connection,
+                    Err(error) => {
+                        tracing::warn!(%error, "HTTP accept failed");
+                        tokio::select! {
+                            _ = &mut stopped => break,
+                            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                        }
+                        continue;
+                    }
+                };
+                let mut closing = shutdown.subscribe();
+                let service = TowerToHyperService::new(app.clone());
+                connections.spawn(async move {
+                    let mut builder = http1::Builder::new();
+                    builder.timer(TokioTimer::new()).header_read_timeout(header_timeout);
+                    let connection = builder
+                        .serve_connection(TokioIo::new(stream), service)
+                        .with_upgrades();
+                    tokio::pin!(connection);
+                    let result = tokio::select! {
+                        result = &mut connection => result,
+                        _ = closing.changed() => {
+                            connection.as_mut().graceful_shutdown();
+                            connection.await
+                        }
+                    };
+                    if let Err(error) = result {
+                        tracing::debug!(%error, "HTTP connection ended");
+                    }
+                });
+            }
+        }
+    }
+    drop(listener);
+    shutdown.send_replace(true);
+    while let Some(result) = connections.join_next().await {
+        if let Err(error) = result {
+            tracing::warn!(%error, "HTTP connection task failed");
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn serve(
     listener: TcpListener,
     app: Router,
     operations: Operations,
     grace: Duration,
+    header_timeout: Duration,
     close_sessions: impl FnOnce(),
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let (stop, stopped) = oneshot::channel();
-    let mut server = tokio::spawn(async move {
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async {
-                let _ = stopped.await;
-            })
-            .await
-    });
+    let mut server = tokio::spawn(serve_http(listener, app, header_timeout, stopped));
     let (early_exit, signal) = tokio::select! {
         result = &mut server => (Some(result), Ok(())),
         signal = termination() => (None, signal),

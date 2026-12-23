@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 axum.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 mcp-lens-core.workspace = true
 mcp-lens-storage-sqlite.workspace = true
 mcp-lens-ui.workspace = true
