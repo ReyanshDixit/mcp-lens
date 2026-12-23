@@ -40,7 +40,7 @@ mcp-lens is a single-binary Rust gateway that accepts Streamable HTTP MCP sessio
 | You cannot see which caller invoked which tool | A cost event identifies the server, tool, caller subject and optional email/role. The identity is asserted metadata, not verified identity. |
 | You cannot trace a failing tool call across the MCP boundary | A per-call OpenTelemetry span with MCP method, session, protocol, tool, routed server and invocation UUID; W3C context propagation connects sampled spans to upstream traces. |
 | A tool uses an LLM internally and its cost is unknown | Explicit downstream cost/token annotations allow accurate attribution when the tool supplies the data. Fixed and Duration rates offer estimates otherwise. The gateway cannot inspect hidden internal LLM requests. |
-| Multiple MCP servers are hard to route and observe independently | Dedicated server paths, isolated sessions, bounded initialization probes and per-server metrics. Unknown, disabled or unavailable routes are rejected before creating sessions; authentication and resource limits belong at ingress. |
+| Multiple MCP servers are hard to route and observe independently | Dedicated server paths, isolated sessions, bounded initialization probes and per-server metrics. Unknown, disabled or unavailable routes are rejected before creating sessions; authentication and HTTP connection limits belong at ingress; tool calls have bounded admission. |
 | Chargeback and capacity planning lack a usage breakdown | Dashboard breakdowns by server, tool and caller; retained cost and trace correlation, configurable pricing and Prometheus counters. Use observations for allocation and investigation, not as an exactly-once invoice ledger. |
 
 <h2 align="center">Architecture</h2>
@@ -262,6 +262,8 @@ Use the exact key names below. Rates and limits are integers unless otherwise sp
 | `observability.http_rate_microusd` | `MCP_LENS_HTTP_RATE_MICROUSD` | Unset | Nonnegative signed 64-bit micro-USD per legacy HTTP request; separate from tool micro-cents. |
 | `shutdown.grace_ms` | `MCP_LENS_SHUTDOWN_GRACE_MS` | `30000` | Positive unsigned 64-bit milliseconds within timer range; shared request drain budget. |
 | `timeout.downstream_ms` | `MCP_LENS_TIMEOUT_MS` | `30000` | Positive unsigned 64-bit milliseconds within timer range; downstream request deadline. |
+| `limits.max_inflight` | `MCP_LENS_MAX_INFLIGHT` | `1024` | Positive integer; max admitted concurrent tool calls across all servers. |
+| `limits.max_inflight_per_server` | `MCP_LENS_MAX_INFLIGHT_PER_SERVER` | `256` | Positive integer; max admitted concurrent tool calls per routed server. The global limit also applies. |
 
 Standard OTLP exporter environment settings, including `OTEL_EXPORTER_OTLP_HEADERS` and the SDK's timeout settings, are honored by the exporter. `http_rate_microusd` is a legacy observation and does not set tool pricing. Startup logs expose URL origins only, child command presence and argument counts rather than argument values. Invalid TOML diagnostics identify the input location without dumping its contents.
 
@@ -307,8 +309,24 @@ Set one or more `[[servers]]` entries to enabled. Each name must contain 1-64 AS
 | `/mcp/unknown` | HTTP 404 `unknown_server`, includes configured server names. |
 | Disabled configured server | HTTP 404 `disabled_server`. |
 | Unavailable server after a failed recheck | HTTP 503 `downstream_unavailable`. |
+| Pre-session POST at tool-call capacity | HTTP 503 JSON, error `admission_rejected`, message `Gateway at capacity`, routed `server_name`. |
 
-Substitute your configured base path if it differs from `/mcp`. Rejected routes create no session, cost event or tool span. Session tokens cannot be reused across different server paths; a sole-server alias shares the same session. `tools/list` lists the selected server only; the gateway does not namespace or aggregate tools. A fresh client session establishes a separate downstream connection with its own initialization negotiation.
+Substitute your configured base path if it differs from `/mcp`. Rejected routes create no session, cost event or tool span. An already negotiated
+session that reaches the global or per-server tool-call limit receives
+JSON-RPC error `-32004` (`Gateway at capacity`); no downstream tool invocation,
+cost event or tool span is created for an admission rejection. Negotiated
+rejections may still be included in the separate legacy HTTP request
+observations. The global
+limit is evaluated before the per-server limit. The pre-session POST check
+rejects new sessions when capacity is already exhausted; initialization does
+not reserve a tool-call slot. These limits do not bound open sessions, queued
+protocol messages or HTTP connections. Existing graceful-shutdown cancellation
+continues to use `-32003`; a pre-session POST during shutdown receives HTTP
+503 with error `shutting_down`. Clients should back off with jitter instead of
+immediately retrying overloaded requests; retry only requests that are safe
+to repeat.
+
+Session tokens cannot be reused across different server paths; a sole-server alias shares the same session. `tools/list` lists the selected server only; the gateway does not namespace or aggregate tools. A fresh client session establishes a separate downstream connection with its own initialization negotiation.
 
 Configuration writes are **additive**, not subtractive. Server and pricing entries absent from your TOML remain in SQLite; historical server rows displayed in the dashboard are not automatically activated. Restart to load updated prices; removing a pricing entry from TOML does not delete the stored rate. Manage obsolete persisted configuration explicitly with the gateway stopped and a backup.
 
@@ -480,7 +498,7 @@ mcp-lens observes the MCP request/response boundary only. It cannot see an embed
 | `GET /readyz` | HTTP 200 JSON when initialized, accepting work, the configured server registry is loaded with an enabled server, and SQLite returns the default tenant within 250 ms. Otherwise 503. Per-server array lists `up`, `down` or `disabled`; failed enabled probes appear as `downstream:<name>` checks without themselves forcing the whole gateway unready. |
 | `GET /metrics` | Prometheus text (version 0.0.4; cache-control no-store). |
 
-The four instruments are:
+The instruments are:
 
 | Instrument | Type | Labels |
 | --- | --- | --- |
@@ -488,10 +506,15 @@ The four instruments are:
 | `mcp_lens_cost_micro_cents_total` | Counter | `server`, `tool` |
 | `mcp_lens_request_duration_seconds` | Histogram | `server`, `tool`; bucket series also `le`; count and sum included |
 | `mcp_lens_inflight_requests` | Gauge | No labels; aggregate across all servers |
+| `mcp_lens_admission_rejected_total` | Counter | `server`, `reason` (global_limit, per_server_limit, shutting_down) |
 
-Instrument label pairs are capped (1024 normal series, excess grouped into `_other`); counters reset on restart and may lag responses briefly. Scrape through trusted monitoring ingress. Record latency, error, timeouts and persistence failure warnings; alert on unavailable enabled servers even when global readiness is 200.
+Tool-metric label pairs are capped (1024 normal series, excess grouped into `_other`); counters reset on restart and may lag responses briefly. Scrape through trusted monitoring ingress. Record latency, error, timeouts and persistence failure warnings; alert on unavailable enabled servers even when global readiness is 200.
 
 Enabled servers are probed concurrently during startup with a real initialization handshake bounded by the smaller of the configured downstream deadline and two seconds, then an explicit close attempt with a separate 100 ms bound. A route last known down is rechecked on request; it returns 503 if unavailable. Actual client connections are independent and lazy per session. Probe status is not continuous health monitoring; established sessions can fail afterward.
+
+### Scaling and limits
+
+Set `limits.max_inflight` (default 1024) and `limits.max_inflight_per_server` (default 256) to bound admitted tool calls. Monitor `mcp_lens_admission_rejected_total` for capacity and shutdown rejections. See the [scaling guide](docs/scaling.md) and [measured load-test baseline](docs/load-test-baseline.md) for tuning, tail latency, and safe scale-out boundaries.
 
 ### Database and retention
 
@@ -561,7 +584,7 @@ The healthcheck must exit zero; inspect readiness for the configured server's `u
 | Network boundary | Keep the gateway private. Use an authenticated reverse proxy that terminates TLS; never publish the gateway directly to an untrusted network. |
 | Authentication and routing | Authorize access to tool paths and dashboard/metrics at ingress; forward approved Host headers and set `listener.allowed_hosts` explicitly if using DNS names. Ensure the proxy supports Streamable HTTP/SSE without unwanted buffering and preserves session/version headers. |
 | Identity | Validate or replace both `params._meta.identity` and untrusted `X-Caller-*` headers using verified caller information. |
-| Runtime limits | Configure ingress request body, concurrent sessions/connections, request rate and timeout budgets. Use realistic server-specific rates and trusted tools; pool size is not an HTTP concurrency cap. |
+| Runtime limits | Set global/per-server tool-call admission limits and configure ingress request body, concurrent sessions/connections, request rate and timeout budgets. Use realistic server-specific rates and trusted tools; pool size is not an HTTP concurrency cap. |
 | Downstreams and collector | Use trusted executable paths/URLs, define intended prices, verify each enabled server's readiness, set OTLP collector and credentials, and inspect logs and correlated spans. |
 | Storage | Local writable restricted SQLite directory, durable volume, regular consistent backups, tested restore, retention and monitoring of disk size/free space. |
 | Monitoring | Scrape /metrics, probe /healthz and /readyz, alert on per-server probe status, errors, timeouts, slow requests and telemetry sink failures. |
@@ -605,7 +628,7 @@ reject or replace the body identity object; header mapping alone is insufficient
 | --- | --- |
 | SQL injection | SQLx parameterized, compile-time checked queries for persisted data and filters; no untrusted SQL string assembly. Protect database file permissions. |
 | Cross-site scripting | Maud escapes dynamic HTML; trusted static CSS/badges are the only raw constants. Relative encoded links, restrictive CSP and no-store on dashboard responses. |
-| Denial of service | Bounded downstream calls/connect/probes, bounded database waits at gateway boundaries, SQLite connection pool max and metrics series cap. No gateway-wide HTTP connection/session admission limit: enforce ingress concurrency, body/rate limits and supervisor resource budgets. Large traces/queries still require careful operational limits. |
+| Denial of service | Bounded downstream calls/connect/probes, bounded database waits at gateway boundaries, SQLite connection pool max and metrics series cap. Tool-call admission is bounded globally and per server, but there is no gateway-wide HTTP connection/session admission limit: enforce ingress concurrency, body/rate limits and supervisor resource budgets. Large traces/queries still require careful operational limits. |
 | Log injection and privacy | Structured JSON escapes field content, config summaries redact URL paths/credentials and argument values, malformed TOML diagnostics avoid source text. Downstream messages, user metadata, URLs, server configuration and span attributes can still contain sensitive data. Restrict log/dashboard access and avoid secrets in caller/tool metadata. |
 | Untrusted downstreams | Only configure trusted operator-controlled processes/URLs; stdio children run with the gateway user's privileges. HTTP redirects are disabled. Explicit cost annotations are trusted, not independently validated against an LLM provider invoice. |
 
@@ -622,7 +645,7 @@ The Docker image runs as non-root (65532:65532) with a separate data directory. 
 - **Pricing and telemetry durability:** cost/trace persistence is asynchronous, best-effort; no durable outbox, exactly-once guarantee or independent annotation verification. Cost results can be lost on abrupt termination or permanent sink/export failure. Metrics are process-local and not a billing ledger. There is no gateway-managed exponential backoff for OTLP exports; exporter behavior depends on the SDK.
 - **Aggregate range:** per-event amounts remain signed i64 micro-cents; aggregates use checked i128 integer accumulation rather than SQLite integer SUM, and dashboard USD formatting uses integer rounding. For example, two events each costing 9,223,372,036,854,775,807 micro-cents plus one costing 123,456,789 total exactly 18,446,744,073,833,008,403 micro-cents, displayed as $184,467,440,738.33. A total beyond the widened range returns an explicit error, not a clamped or floating-point value. The storage-only readiness probe is independent of aggregate sums.
 - **Probes and shutdown:** readiness uses the last initialization probe; unavailable servers are retried on route requests, not continuously monitored. Arbitrary task cancellation may bypass explicit probe close; the shutdown grace covers shared drain rather than a strict whole-process exit budget.
-- **Resource and status limits:** no global admission cap for sessions or outstanding reverse requests; use ingress limits. Large local trace hierarchies and summary queries may be expensive. A downstream error identical to the gateway timeout code/message/no-data tuple can be classified as a timeout; typed error provenance is not yet implemented.
+- **Resource and status limits:** global and per-server tool-call limits do not cap sessions or outstanding reverse requests; use ingress limits. Large local trace hierarchies and summary queries may be expensive. A downstream error identical to the gateway timeout code/message/no-data tuple can be classified as a timeout; typed error provenance is not yet implemented.
 - **Configuration:** registry/prices are additive, not authoritative deletes. A failed multi-row configuration update can leave previously committed rows; there is no atomic replacement of the entire registry.
 - **Release pipeline:** the workflow accepts version-matching release candidates and stable tags, checks commit ancestry and CI, verifies native binaries and checksums, and builds and smoke-tests both container platforms before publishing. The actual candidate workflow and registry artifacts have not yet been verified; do not tag stable v1.0.0 until a candidate on the same commit passes.
 

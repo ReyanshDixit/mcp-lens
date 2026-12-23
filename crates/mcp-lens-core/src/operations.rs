@@ -12,10 +12,28 @@ use tokio::sync::watch;
 const BUCKETS_MS: [u64; 12] = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000];
 const SERIES_LIMIT: usize = 1024;
 
-#[derive(Clone, Copy)]
 struct Admission {
     accepting: bool,
     active: usize,
+    per_server: BTreeMap<Arc<str>, usize>,
+    rejected: BTreeMap<(Arc<str>, AdmissionRejection), u128>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum AdmissionRejection {
+    GlobalLimit,
+    PerServerLimit,
+    ShuttingDown,
+}
+
+impl AdmissionRejection {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::GlobalLimit => "global_limit",
+            Self::PerServerLimit => "per_server_limit",
+            Self::ShuttingDown => "shutting_down",
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -34,6 +52,8 @@ struct Series {
 
 struct Inner {
     admission: watch::Sender<Admission>,
+    max_inflight: usize,
+    max_inflight_per_server: usize,
     forced: watch::Sender<bool>,
     connections: watch::Sender<Connections>,
     cancelled_count: AtomicUsize,
@@ -45,10 +65,24 @@ pub struct Operations(Arc<Inner>);
 
 impl Default for Operations {
     fn default() -> Self {
+        Self::with_limits(1024, 256)
+    }
+}
+
+impl Operations {
+    pub fn with_max_inflight(limit: usize) -> Self {
+        Self::with_limits(limit, limit)
+    }
+
+    pub fn with_limits(max_inflight: usize, max_inflight_per_server: usize) -> Self {
         Self(Arc::new(Inner {
+            max_inflight,
+            max_inflight_per_server,
             admission: watch::channel(Admission {
                 accepting: true,
                 active: 0,
+                per_server: BTreeMap::new(),
+                rejected: BTreeMap::new(),
             })
             .0,
             forced: watch::channel(false).0,
@@ -63,11 +97,19 @@ impl Default for Operations {
     }
 }
 
-pub struct InflightCall(Operations);
+pub struct InflightCall(Operations, Arc<str>);
 
 impl Drop for InflightCall {
     fn drop(&mut self) {
-        self.0.0.admission.send_modify(|state| state.active -= 1);
+        self.0.0.admission.send_modify(|state| {
+            state.active -= 1;
+            if let Some(active) = state.per_server.get_mut(&self.1) {
+                *active -= 1;
+                if *active == 0 {
+                    state.per_server.remove(&self.1);
+                }
+            }
+        });
     }
 }
 
@@ -114,16 +156,47 @@ impl Operations {
     }
 
     pub fn enter(&self) -> Option<InflightCall> {
-        self.0
-            .admission
-            .send_if_modified(|state| {
-                if !state.accepting {
-                    return false;
-                }
-                state.active += 1;
+        self.enter_for("_unspecified").ok()
+    }
+
+    pub fn enter_for(&self, server: &str) -> Result<InflightCall, AdmissionRejection> {
+        self.admit(server, true)?;
+        Ok(InflightCall(self.clone(), Arc::from(server)))
+    }
+
+    pub fn check_admission(&self, server: &str) -> Result<(), AdmissionRejection> {
+        self.admit(server, false)
+    }
+
+    fn admit(&self, server: &str, reserve: bool) -> Result<(), AdmissionRejection> {
+        let mut outcome = Ok(());
+        self.0.admission.send_if_modified(|state| {
+            let rejection = if !state.accepting {
+                Some(AdmissionRejection::ShuttingDown)
+            } else if state.active >= self.0.max_inflight {
+                Some(AdmissionRejection::GlobalLimit)
+            } else if state.per_server.get(server).copied().unwrap_or(0)
+                >= self.0.max_inflight_per_server
+            {
+                Some(AdmissionRejection::PerServerLimit)
+            } else {
+                None
+            };
+            if let Some(reason) = rejection {
+                let key = (Arc::from(server), reason);
+                let count = state.rejected.entry(key).or_default();
+                *count = count.saturating_add(1);
+                outcome = Err(reason);
                 true
-            })
-            .then(|| InflightCall(self.clone()))
+            } else if reserve {
+                state.active += 1;
+                *state.per_server.entry(Arc::from(server)).or_default() += 1;
+                true
+            } else {
+                false
+            }
+        });
+        outcome
     }
 
     pub fn accepting(&self) -> bool {
@@ -201,6 +274,18 @@ impl Operations {
             "# TYPE mcp_lens_inflight_requests gauge\nmcp_lens_inflight_requests {}",
             self.inflight()
         );
+        output.push_str("# TYPE mcp_lens_admission_rejected_total counter\n");
+        {
+            let admission = self.0.admission.borrow();
+            for ((server, reason), count) in &admission.rejected {
+                let _ = writeln!(
+                    output,
+                    "mcp_lens_admission_rejected_total{{server=\"{}\",reason=\"{}\"}} {count}",
+                    escape(server),
+                    reason.reason()
+                );
+            }
+        }
         let mut calls = String::from("# TYPE mcp_lens_tool_calls_total counter\n");
         let mut costs = String::from("# TYPE mcp_lens_cost_micro_cents_total counter\n");
         let mut durations = String::from("# TYPE mcp_lens_request_duration_seconds histogram\n");
@@ -284,5 +369,113 @@ mod connection_tests {
         drop(second);
         closed.await;
         assert_eq!(operations.connections(), 0);
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    #[test]
+    fn limits_and_shutdown_have_distinct_reasons_and_release_on_drop() {
+        let operations = Operations::with_limits(2, 1);
+        let first = operations.enter_for("fs").unwrap();
+        assert_eq!(
+            operations.enter_for("fs").err(),
+            Some(AdmissionRejection::PerServerLimit)
+        );
+        let second = operations.enter_for("db").unwrap();
+        assert_eq!(
+            operations.enter_for("other").err(),
+            Some(AdmissionRejection::GlobalLimit)
+        );
+        assert_eq!(operations.inflight(), 2);
+        drop(first);
+        assert_eq!(operations.inflight(), 1);
+        let replacement = operations.enter_for("fs").unwrap();
+        operations.stop_accepting();
+        assert_eq!(
+            operations.enter_for("fs").err(),
+            Some(AdmissionRejection::ShuttingDown)
+        );
+        drop(second);
+        drop(replacement);
+        assert_eq!(operations.inflight(), 0);
+        let metrics = operations.prometheus();
+        for (server, reason) in [
+            ("fs", "per_server_limit"),
+            ("other", "global_limit"),
+            ("fs", "shutting_down"),
+        ] {
+            assert!(metrics.contains(&format!(
+                "mcp_lens_admission_rejected_total{{server=\"{server}\",reason=\"{reason}\"}} 1"
+            )));
+        }
+    }
+
+    #[test]
+    fn concurrent_admission_never_exceeds_global_or_server_cap() {
+        let operations = Operations::with_limits(3, 2);
+        let start = std::sync::Barrier::new(13);
+        let admitted = std::sync::Barrier::new(13);
+        let release = std::sync::Barrier::new(13);
+        std::thread::scope(|scope| {
+            let mut threads = Vec::new();
+            for index in 0..12 {
+                let (start, admitted, release, operations) =
+                    (&start, &admitted, &release, &operations);
+                threads.push(scope.spawn(move || {
+                    start.wait();
+                    let guard = operations.enter_for(if index % 2 == 0 { "fs" } else { "db" });
+                    admitted.wait();
+                    release.wait();
+                    guard.is_ok()
+                }));
+            }
+            start.wait();
+            admitted.wait();
+            let count = operations.inflight();
+            let per_server = operations.0.admission.borrow().per_server.clone();
+            release.wait();
+            let successful = threads
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .filter(|success| *success)
+                .count();
+            assert_eq!(count, 3);
+            assert_eq!(successful, 3);
+            assert!(per_server.values().all(|count| *count <= 2));
+        });
+        assert_eq!(operations.inflight(), 0);
+    }
+
+    #[test]
+    fn global_only_constructor_honors_requested_limit() {
+        let operations = Operations::with_max_inflight(300);
+        let guards = (0..300)
+            .map(|_| operations.enter().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(operations.inflight(), 300);
+        assert_eq!(
+            operations.enter_for("another").err(),
+            Some(AdmissionRejection::GlobalLimit)
+        );
+        drop(guards);
+        assert_eq!(operations.inflight(), 0);
+    }
+
+    #[test]
+    fn preflight_does_not_reserve_capacity() {
+        let operations = Operations::with_max_inflight(1);
+        assert_eq!(operations.check_admission("fs"), Ok(()));
+        assert_eq!(operations.inflight(), 0);
+        let guard = operations.enter_for("fs").unwrap();
+        assert_eq!(
+            operations.check_admission("db"),
+            Err(AdmissionRejection::GlobalLimit)
+        );
+        drop(guard);
+        assert_eq!(operations.check_admission("db"), Ok(()));
+        assert_eq!(operations.inflight(), 0);
     }
 }
