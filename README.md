@@ -300,7 +300,7 @@ Set one or more `[[servers]]` entries to enabled. Each name must contain 1-64 AS
 
 | Request | Behavior |
 | --- | --- |
-| `/mcp/local-tools` | Routes only to the selected enabled server. Session IDs and capability negotiation are isolated by server. |
+| `/mcp/{server}` | Routes only to the selected enabled server (for example, `/mcp/local-tools`). Session IDs and capability negotiation are isolated by server. |
 | `/mcp` (one enabled server) | Alias sharing the named server's session manager. |
 | `/mcp` (multiple enabled servers) | HTTP 404 JSON, error `multiple_servers`; use a named endpoint. |
 | `/mcp` (no enabled server) | Router returns 404 `not_configured`; normal gateway startup rejects this config. |
@@ -475,7 +475,8 @@ mcp-lens observes the MCP request/response boundary only. It cannot see an embed
 
 | Endpoint | Semantics |
 | --- | --- |
-| `GET /healthz` | HTTP 200 when process serves requests. No storage or downstream checks. Legacy `GET /health` returns 204. |
+| `GET /healthz` | HTTP 200 when process serves requests. No storage or downstream checks. |
+| `GET /health` | Legacy liveness endpoint; HTTP 204. |
 | `GET /readyz` | HTTP 200 JSON when initialized, accepting work, the configured server registry is loaded with an enabled server, and SQLite returns the default tenant within 250 ms. Otherwise 503. Per-server array lists `up`, `down` or `disabled`; failed enabled probes appear as `downstream:<name>` checks without themselves forcing the whole gateway unready. |
 | `GET /metrics` | Prometheus text (version 0.0.4; cache-control no-store). |
 
@@ -672,10 +673,12 @@ cargo deny --locked fetch db index
 cargo deny --locked --frozen check
 ```
 
-The CI workspace test suite runs once per applicable CI workflow; Docker
-smoke tests run separately on both Linux architectures. The dependency
-policy in `deny.toml` is enforced by cargo-deny on pushes, pull requests,
-and the scheduled security check.
+The CI workspace test suite runs twice per applicable workflow, with at
+least 90 passed tests required independently per run. Native smoke checks,
+configuration/endpoint documentation coverage, stability contract, SBOM
+and both Linux Docker smoke and security scans are required for review.
+The dependency policy in `deny.toml` is enforced by cargo-deny on pushes,
+pull requests, and the scheduled security check. See [stability gates](docs/stability-gates.md).
 
 The native release matrix targets x86-64/AArch64 Linux GNU and macOS, with SHA256SUMS for all four binaries. Follow the [release runbook](docs/release-runbook.md) and [withdrawal and rollback guide](docs/rollback.md); do not tag stable until the candidate on the same commit passes the complete verification gate.
 

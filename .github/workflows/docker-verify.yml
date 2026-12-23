@@ -3,7 +3,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
 permissions:
   contents: read
 jobs:
@@ -24,3 +23,9 @@ jobs:
           push: false
           tags: mcp-lens:smoke
       - run: scripts/docker-smoke.sh mcp-lens:smoke
+      - name: Install pinned Trivy release
+        run: |
+          bash scripts/install-security-tool.sh trivy "$RUNNER_TEMP/security-tools"
+          echo "$RUNNER_TEMP/security-tools" >> "$GITHUB_PATH"
+      - name: Scan exact locally built image
+        run: bash scripts/scan-container.sh mcp-lens:smoke
