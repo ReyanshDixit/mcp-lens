@@ -159,6 +159,16 @@ or failed scanner/DB download blocks CI; investigate/remediate rather
 than hide a finding. Tool installation is verified separately; the
 actual image scan must execute on the Docker-enabled hosted runners.
 
+The container uses a digest-pinned GNU-compatible Chainguard glibc-dynamic
+runtime. The initial Debian 12 image scan identified HIGH findings in
+libc6 and libssl3; the Debian 13 alternative still contained
+CVE-2026-146838. The selected upstream glibc-dynamic base was independently
+scanned for both architectures, with zero HIGH/CRITICAL findings. The
+full application image must pass the same hosted smoke and scan checks.
+The builder and native GNU release targets are unchanged. Review and
+retest pinned base digest updates regularly rather than overriding
+the scanner to tolerate a newly reported vulnerability.
+
 ## Protecting main and release tags
 
 The code checks are hard failures, but GitHub branch protection is what

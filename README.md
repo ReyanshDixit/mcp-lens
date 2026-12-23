@@ -9,7 +9,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.100.1-000000?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![SQLite](https://img.shields.io/badge/SQLite-3-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 [![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-OTLP-425CC7?style=flat-square&logo=opentelemetry&logoColor=white)](https://opentelemetry.io/)
-[![Docker](https://img.shields.io/badge/Docker-distroless%20nonroot-2496ED?style=flat-square&logo=docker&logoColor=white)](Dockerfile)
+[![Docker](https://img.shields.io/badge/Docker-minimal%20nonroot-2496ED?style=flat-square&logo=docker&logoColor=white)](Dockerfile)
 [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-6E56CF?style=flat-square)](https://modelcontextprotocol.io/)
 
 </div>
@@ -218,7 +218,7 @@ docker run --rm --name mcp-lens -p 127.0.0.1:8080:8080 \
   mcp-lens
 ```
 
-The Dockerfile builds a locked release binary in a Rust builder image and runs it in non-root distroless Debian 12. The gateway listens on all container interfaces, but the host port mapping above binds to loopback. On a fresh database without configured prices, unannotated calls record zero cost with a warning. See Operations for mounting a full TOML configuration, networking, persistence and health checks. The release workflow is configured to publish verified multi-platform GHCR images; no candidate image has been verified or published yet.
+The Dockerfile builds a locked release binary in a Rust builder image and runs it in the non-root, digest-pinned [Chainguard glibc-dynamic](https://images.chainguard.dev/directory/image/glibc-dynamic/overview) runtime. The native binary remains GNU/Linux compatible, with CA certificates and the required runtime libraries. The gateway listens on all container interfaces, but the host port mapping above binds to loopback. On a fresh database without configured prices, unannotated calls record zero cost with a warning. See Operations for mounting a full TOML configuration, networking, persistence and health checks. The release workflow is configured to publish verified multi-platform GHCR images; no candidate image has been verified or published yet.
 
 ### Release binary installation
 
@@ -536,7 +536,7 @@ docker run --rm --name mcp-lens -p 127.0.0.1:8080:8080 \
   mcp-lens --config /data/mcp-lens.toml
 ```
 
-Run the command after building the image and replacing the source-tree Python fixture with actual container-accessible downstreams. The mounted file must be readable by UID/GID 65532. The named volume stores the database; do not remove it accidentally. If the downstream and collector belong to a Docker network, attach the gateway to that existing network and use their service names/ports. `127.0.0.1` inside a container refers to that container; do not use the host loopback URL for an external downstream. Stdio deployments must supply a compatible downstream executable and its dependencies separately; the distroless image has no shell or Python interpreter.
+Run the command after building the image and replacing the source-tree Python fixture with actual container-accessible downstreams. The mounted file must be readable by UID/GID 65532. The named volume stores the database; do not remove it accidentally. If the downstream and collector belong to a Docker network, attach the gateway to that existing network and use their service names/ports. `127.0.0.1` inside a container refers to that container; do not use the host loopback URL for an external downstream. Stdio deployments must supply a compatible downstream executable and its dependencies separately; the minimal runtime image has no shell or Python interpreter.
 
 While the container is running, its built-in healthcheck executes the gateway's CLI against configured port /healthz. You can invoke the same check directly:
 

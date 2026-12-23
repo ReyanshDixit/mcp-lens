@@ -7,7 +7,7 @@ RUN cargo fetch --locked \
     && cargo build --locked --frozen --release --package mcp-lens-gateway \
     && mkdir -p /data
 
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM cgr.dev/chainguard/glibc-dynamic:latest@sha256:8d154854285799e1f29d173513103a977f92d5445dd67477cda6d81c63f6042d
 LABEL org.opencontainers.image.source="https://github.com/ReyanshDixit/mcp-lens"
 COPY --from=build /src/target/release/mcp-lens-gateway /usr/local/bin/mcp-lens-gateway
 COPY --from=build --chown=65532:65532 /data /data
