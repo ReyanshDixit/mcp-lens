@@ -1,0 +1,51 @@
+# Synthetic demonstration only. Run from the repository root with run-demo.py.
+# The runner overrides the port, database path and OTLP endpoint with fresh
+# loopback resources. No downstream contacts a real provider.
+[listener]
+host = "127.0.0.1"
+port = 8080
+mcp_path = "/mcp"
+
+[storage]
+db_path = "./synthetic-demo.db"
+retention_days = 0
+
+[observability]
+service_name = "mcp-lens-synthetic-demo"
+sampling_ratio = 1.0
+log_format = "json"
+
+[[servers]]
+name = "lookup"
+transport = "stdio"
+command = "python3"
+args = ["crates/mcp-lens-gateway/tests/fixtures/multi_server_stdio.py", "lookup", "lookup", "unused-demo-marker"]
+
+[[servers]]
+name = "extract"
+transport = "stdio"
+command = "python3"
+args = ["crates/mcp-lens-gateway/tests/fixtures/multi_server_stdio.py", "extract", "extract", "unused-demo-marker"]
+
+[[servers]]
+name = "summarize"
+transport = "stdio"
+command = "python3"
+args = ["crates/mcp-lens-gateway/tests/fixtures/multi_server_stdio.py", "summarize", "summarize", "unused-demo-marker"]
+
+# Arbitrary fixed prices for the demonstration, not actual provider charges.
+# 100,000,000 micro-cents = USD 1.
+[[pricing]]
+server = "lookup"
+model = "fixed"
+cost_micro_cents = 20000000
+
+[[pricing]]
+server = "extract"
+model = "fixed"
+cost_micro_cents = 125000000
+
+[[pricing]]
+server = "summarize"
+model = "fixed"
+cost_micro_cents = 3000000000
