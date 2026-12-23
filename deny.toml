@@ -1,0 +1,38 @@
+[advisories]
+ignore = []
+unmaintained = "all"
+yanked = "deny"
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.9
+include-dev = true
+unused-license-exception = "deny"
+exceptions = [
+    # Required by hashbrown/hashlink in SQLx. Review this exact Zlib exception before merging.
+    { crate = "foldhash@0.2.0", allow = ["Zlib"] },
+    # Root certificate data used by rustls-platform-verifier through reqwest.
+    { crate = "webpki-root-certs@1.0.12", allow = ["CDLA-Permissive-2.0"] },
+]
+# Unlisted licenses are denied, including GPL and AGPL.
+
+[bans]
+multiple-versions = "warn"
+multiple-versions-include-dev = true
+deny = [
+    { crate = "openssl-sys", deny-multiple-versions = true, reason = "Avoid multiple native OpenSSL libraries" },
+    { crate = "time:<0.3.36", reason = "Reject obsolete time releases" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

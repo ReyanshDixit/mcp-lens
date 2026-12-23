@@ -15,10 +15,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: rustup show
+      - run: cargo fetch --locked
       - run: cargo fmt --all --check
-      - run: cargo build --release --workspace --locked
-      - run: cargo test --workspace --locked
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo build --release --workspace --locked --frozen
+      - name: Test workspace once
+        run: cargo test --workspace --locked --frozen
+      - run: cargo clippy --workspace --all-targets --locked --frozen -- -D warnings
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -27,6 +29,16 @@ jobs:
       - run: rustup show
       - run: cargo install cargo-audit --version 0.23.0 --locked
       - run: cargo audit --deny warnings
+  deny:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - run: cargo fetch --locked
+      - run: cargo install cargo-deny --version 0.22.3 --locked
+      - run: cargo deny --locked fetch db index
+      - run: cargo deny --locked --frozen check
   release-scripts:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest

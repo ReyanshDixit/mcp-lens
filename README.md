@@ -569,6 +569,8 @@ The healthcheck must exit zero; inspect readiness for the configured server's `u
 
 <h2 align="center">Security</h2>
 
+Report suspected vulnerabilities privately via the instructions in [SECURITY.md](SECURITY.md).
+
 mcp-lens deliberately does not implement built-in authentication, authorization, TLS termination, caller identity verification, or multi-tenant access controls. It accepts metadata supplied in the MCP body and headers. An authenticated reverse proxy is the production trust boundary: only trusted proxies/clients should reach the listener. Identity is never a substitute for authentication; the body metadata object takes precedence over headers, so merely stripping caller headers cannot prevent identity spoofing.
 
 Host checks protect against unexpected authorities and help limit DNS rebinding; they are not access control. The default accepted hosts are loopback `127.0.0.1:<port>` and `localhost:<port>` (localhost case-insensitive; without port accepted for port 80). Add explicit authorities to `listener.allowed_hosts`; matching is case-insensitive, entries with a port match exactly, entries without a port match the hostname. For example, behind an authenticated local proxy:
@@ -581,6 +583,22 @@ allowed_hosts = ["mcp.example.com"]
 ```
 
 Use your actual trusted DNS authority, not a wildcard. Do not allow an untrusted direct client to set its own trusted identity.
+
+TLS terminates at the authenticated reverse proxy. Running mcp-lens on a
+non-loopback bind without a TLS-protected ingress is unsupported for
+production; do not expose its plaintext listener to clients. A private,
+isolated HTTP hop from the TLS proxy to the gateway (including a private
+container network) is acceptable.
+
+Deployment recipes:
+
+- [nginx + OAuth2 Proxy with Keycloak OIDC](docs/auth/nginx-oauth2-proxy.md)
+- [Caddy forward_auth with a Keycloak OIDC adapter](docs/auth/caddy-oidc.md)
+- [Traefik ForwardAuth with a private identity mapping hop](docs/auth/traefik-forward-auth.md)
+
+These authenticate managed clients at ingress, not in mcp-lens. For verified
+attribution from untrusted MCP clients, upstream JSON-aware policy must also
+reject or replace the body identity object; header mapping alone is insufficient.
 
 | Attack surface | Current mitigation and residual risk |
 | --- | --- |
@@ -624,17 +642,42 @@ Historical SQLite rows with non-slug names remain readable and visible in the /s
 
 <h2 align="center">Development and contribution</h2>
 
-Rust 1.100.1 is pinned; use Python 3 for integration fixtures. From the repository root, run:
+The workspace declares Rust 1.100 as its MSRV (`Cargo.toml`); the exact
+development and CI toolchain is pinned to 1.100.1 in
+`rust-toolchain.toml`, with rustfmt and Clippy. Older versions and the
+1.100.0 patch release are not separately verified by the current CI. All
+four crates inherit the workspace Rust version. Use Python 3 for integration
+fixtures.
+
+CI resolves no new workspace dependency versions: it fetches the committed
+lockfile's dependencies first, then builds, tests and lints with
+`--locked --frozen`. Frozen mode also disables network access for Cargo's
+dependency resolver; it does not establish bit-for-bit artifact reproducibility.
+The fetch and security-tool installation steps need network access, and
+advisory checks deliberately refresh their databases. Formatting does not
+resolve dependencies and does not accept lock/frozen flags.
+
+From the repository root, run:
 
 ```sh
+cargo fetch --locked
 cargo fmt --all --check
-cargo clippy --all-targets --workspace --locked -- -D warnings
-cargo test --all --locked
-cargo build --release --workspace --locked
+cargo clippy --all-targets --workspace --locked --frozen -- -D warnings
+cargo test --workspace --locked --frozen
+cargo build --release --workspace --locked --frozen
+cargo install cargo-audit --version 0.23.0 --locked
 cargo audit --deny warnings
+cargo install cargo-deny --version 0.22.3 --locked
+cargo deny --locked fetch db index
+cargo deny --locked --frozen check
 ```
 
-Install `cargo-audit` v0.23.0 if not present (`cargo install cargo-audit --version 0.23.0 --locked`). CI runs formatting, locked release builds/tests, strict Clippy and dependency auditing. Native release matrix targets x86-64/AArch64 Linux GNU and macOS, with SHA256SUMS for all four binaries; do not tag v1.0.0 until the release candidate on the same commit has passed native builds, artifact checksum verification, and Docker publication and smoke checks.
+The CI workspace test suite runs once per applicable CI workflow; Docker
+smoke tests run separately on both Linux architectures. The dependency
+policy in `deny.toml` is enforced by cargo-deny on pushes, pull requests,
+and the scheduled security check.
+
+The native release matrix targets x86-64/AArch64 Linux GNU and macOS, with SHA256SUMS for all four binaries. Follow the [release runbook](docs/release-runbook.md) and [withdrawal and rollback guide](docs/rollback.md); do not tag stable until the candidate on the same commit passes the complete verification gate.
 
 Keep changes focused, document behavior and limitations, write deterministic regression tests, and open draft pull requests for human review. See [CONTRIBUTING.md](CONTRIBUTING.md) for development and SQLx metadata regeneration, [VERSIONING.md](VERSIONING.md) for the release policy and [CHANGELOG.md](CHANGELOG.md) for historical changes.
 

@@ -13,13 +13,12 @@ the matching version.
 
 ## [Unreleased]
 
-### Fixed
+No changes are listed beyond the planned 1.0.0 release below.
 
-- Widen aggregate monetary totals to checked i128 integers without altering stored per-call amounts or migrations.
-- Verify version-matching release candidate tags and native binaries; build and smoke-test both Linux container platforms before registry publication.
-- Add continuous container verification and regression coverage for historical server names and failed-call structured logs.
+## [1.0.0] - Unreleased
 
-## [1.0.0] - 2026-12-22
+The version is prepared for review. No publication date is assigned until
+the stable Git tag and verified release artifacts are published.
 
 ### Added
 
@@ -36,17 +35,25 @@ the matching version.
 - Dependency auditing, weekly dependency update configuration, and a multi-platform
   release workflow with SHA256 checksums.
 - Non-root container packaging and operator and contributor documentation.
+- Provide Nginx with OAuth2 Proxy, Caddy with forward_auth and an OIDC adapter, and Traefik ForwardAuth deployment recipes.
+- Add a dependency-policy CI job with deny-by-default licenses, advisory and source checks, and targeted dependency bans.
 
 ### Changed
 
 - Breaking configuration validation: downstream server names must be 1-64 ASCII letters, digits, hyphens or underscores, without a leading hyphen. Rename invalid `[[servers]].name` values (or `MCP_LENS_SERVER_NAME`), update corresponding `[[pricing]].server` entries and client endpoint paths. Historical database rows are preserved; no automatic data rename is performed.
 - Consolidated trace and cost event correlation and end-to-end verification.
+- Fetch locked dependencies before frozen CI, Docker, and native release builds; document the pinned Rust toolchain and declared MSRV.
+- Publish a private vulnerability-reporting guide and the release gate and rollback runbooks.
 
 ### Fixed
 
 - Include the routed server name in structured MCP HTTP-completion logs.
 - Attempt bounded downstream probe transport cleanup even when initialization times out.
 - Add regression coverage for rejected routes, multi-server metrics and simultaneous forced shutdown.
+- Widen aggregate monetary totals to checked i128 integers without altering stored per-call amounts or migrations.
+- Verify version-matching release candidate tags and native binaries; build and smoke-test both Linux container platforms before registry publication.
+- Add continuous container verification and regression coverage for historical server names and failed-call structured logs.
+- Verify all four release binary filenames and SHA256 checksums, reject malformed or unexpected assets, and document the human-operated release and rollback gates.
 
 ### Security
 
