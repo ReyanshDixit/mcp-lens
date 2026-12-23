@@ -138,7 +138,6 @@ jobs:
     timeout-minutes: 40
     env:
       MCP_LENS_SECURITY_IMAGE: mcp-lens:local
-      MCP_LENS_SECURITY_REPORT_DIR: ${{ runner.temp }}/security-report
     steps:
       - uses: actions/checkout@v5
       - run: rustup show
@@ -157,7 +156,10 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: mcp-lens:local
-      - run: bash scripts/security-checks.sh
+      - name: Run security checks
+        env:
+          MCP_LENS_SECURITY_REPORT_DIR: ${{ runner.temp }}/security-report
+        run: bash scripts/security-checks.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
