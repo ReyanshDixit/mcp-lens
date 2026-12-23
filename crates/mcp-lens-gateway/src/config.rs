@@ -19,6 +19,7 @@ pub struct Config {
     pub observability: Observability,
     pub shutdown: Shutdown,
     pub timeout: Timeout,
+    pub limits: Limits,
     pub servers: Vec<Server>,
     pub pricing: Vec<Pricing>,
     #[serde(skip)]
@@ -102,6 +103,20 @@ impl Default for Timeout {
     fn default() -> Self {
         Self {
             downstream_ms: 30_000,
+        }
+    }
+}
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Limits {
+    pub max_inflight: usize,
+    pub max_inflight_per_server: usize,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_inflight: 1024,
+            max_inflight_per_server: 256,
         }
     }
 }
@@ -422,6 +437,16 @@ impl Config {
             "MCP_LENS_TIMEOUT_MS",
             "positive u64 integer"
         );
+        override_value!(
+            config.limits.max_inflight,
+            "MCP_LENS_MAX_INFLIGHT",
+            "positive integer"
+        );
+        override_value!(
+            config.limits.max_inflight_per_server,
+            "MCP_LENS_MAX_INFLIGHT_PER_SERVER",
+            "positive integer"
+        );
         if let Some(value) = env("MCP_LENS_HTTP_RATE_MICROUSD")? {
             config.observability.http_rate_microusd = Some(value.parse().map_err(|_| {
                 invalid("MCP_LENS_HTTP_RATE_MICROUSD", value, "nonnegative integer")
@@ -527,6 +552,16 @@ impl Config {
             self.timeout.downstream_ms,
             Duration::from_millis(self.timeout.downstream_ms),
         )?;
+        if self.limits.max_inflight == 0 {
+            return Err(invalid("limits.max_inflight", 0, "positive integer"));
+        }
+        if self.limits.max_inflight_per_server == 0 {
+            return Err(invalid(
+                "limits.max_inflight_per_server",
+                0,
+                "positive integer",
+            ));
+        }
         if !(0.0..=1.0).contains(&self.observability.sampling_ratio) {
             return Err(invalid(
                 "observability.sampling_ratio",
@@ -745,6 +780,7 @@ impl Config {
             otlp_endpoint = %redact_url(self.observability.otlp_endpoint.as_deref().unwrap_or("http://127.0.0.1:4318/v1/traces")),
             shutdown = ?self.shutdown,
             timeout = ?self.timeout,
+            limits = ?self.limits,
             servers = ?registry,
             pricing = ?self.pricing,
             legacy_http_rate_microusd = ?self.observability.http_rate_microusd,

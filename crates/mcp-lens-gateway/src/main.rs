@@ -294,7 +294,10 @@ async fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Se
             return Err(error.into());
         }
     };
-    let operations = Operations::default();
+    let operations = Operations::with_limits(
+        config.limits.max_inflight,
+        config.limits.max_inflight_per_server,
+    );
     let provider = SdkTracerProvider::builder()
         .with_resource(
             opentelemetry_sdk::Resource::builder()

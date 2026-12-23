@@ -1,5 +1,5 @@
 use crate::cost::CostAttributor;
-use crate::operations::{ConnectionGuard, Operations};
+use crate::operations::{AdmissionRejection, ConnectionGuard, Operations};
 use crate::{http_transport::TraceHttpClient, trace_context::ToolSpan};
 use futures::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use opentelemetry_sdk::trace::SdkTracer;
@@ -296,9 +296,18 @@ impl LensServer {
     ) -> Reply {
         let server_name = self.cost.server_name();
         let _inflight = if matches!(&request, ClientRequest::CallToolRequest(_)) {
-            Some(self.operations.enter().ok_or_else(|| {
-                ErrorData::new(ErrorCode(-32003), "Gateway is shutting down", None)
-            })?)
+            Some(
+                self.operations
+                    .enter_for(server_name)
+                    .map_err(|reason| match reason {
+                        AdmissionRejection::ShuttingDown => {
+                            ErrorData::new(ErrorCode(-32003), "Gateway is shutting down", None)
+                        }
+                        AdmissionRejection::GlobalLimit | AdmissionRejection::PerServerLimit => {
+                            ErrorData::new(ErrorCode(-32004), "Gateway at capacity", None)
+                        }
+                    })?,
+            )
         } else {
             None
         };

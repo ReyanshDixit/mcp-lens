@@ -572,3 +572,85 @@ fn server_names_require_path_safe_slugs() {
         "{error}"
     );
 }
+
+#[test]
+fn admission_limits_config_defaults_and_overrides() {
+    let defaults = Config::default();
+    assert_eq!(defaults.limits.max_inflight, 1024);
+    assert_eq!(defaults.limits.max_inflight_per_server, 256);
+    let example = parse(EXAMPLE);
+    assert_eq!(example.limits.max_inflight, 1024);
+    assert_eq!(example.limits.max_inflight_per_server, 256);
+    let parsed = parse("[limits]\nmax_inflight=10\nmax_inflight_per_server=4");
+    parsed.validate().unwrap();
+    assert_eq!(
+        (
+            parsed.limits.max_inflight,
+            parsed.limits.max_inflight_per_server
+        ),
+        (10, 4)
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("limits.toml");
+    std::fs::write(
+        &path,
+        "[limits]\nmax_inflight=10\nmax_inflight_per_server=4",
+    )
+    .unwrap();
+    let config = Config::load_with(Some(path), Path::new("unused"), |key| {
+        Ok(match key {
+            "MCP_LENS_MAX_INFLIGHT" => Some("20".into()),
+            "MCP_LENS_MAX_INFLIGHT_PER_SERVER" => Some("8".into()),
+            _ => None,
+        })
+    })
+    .unwrap();
+    assert_eq!(
+        (
+            config.limits.max_inflight,
+            config.limits.max_inflight_per_server
+        ),
+        (20, 8)
+    );
+}
+
+#[test]
+fn admission_limits_config_rejects_invalid_values() {
+    for (source, expected) in [
+        ("[limits]\nmax_inflight=0", "limits.max_inflight"),
+        (
+            "[limits]\nmax_inflight_per_server=0",
+            "limits.max_inflight_per_server",
+        ),
+    ] {
+        let error = parse(source).validate().unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+    for source in [
+        "[limits]\nunknown=1",
+        "[limits]\nmax_inflight=-1",
+        "[limits]\nmax_inflight_per_server=-1",
+        "[limits]\nmax_inflight='wrong'",
+    ] {
+        assert!(toml::from_str::<Config>(source).is_err(), "{source}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let implicit = dir.path().join("absent.toml");
+    for (key, field) in [
+        ("MCP_LENS_MAX_INFLIGHT", "limits.max_inflight"),
+        (
+            "MCP_LENS_MAX_INFLIGHT_PER_SERVER",
+            "limits.max_inflight_per_server",
+        ),
+    ] {
+        for (value, expected) in [("0", field), ("-1", key), ("wrong", key)] {
+            let error = Config::load_with(None, &implicit, |name| {
+                Ok((name == key).then(|| value.to_owned()))
+            })
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+}

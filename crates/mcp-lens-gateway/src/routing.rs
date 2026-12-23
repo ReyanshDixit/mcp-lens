@@ -2,13 +2,13 @@ use crate::{HttpConfig, RequestSpan, SpanStore, SqliteStore};
 use axum::{
     Json, Router,
     extract::{Path, Request, State},
-    http::StatusCode,
+    http::{Method, StatusCode},
     response::{IntoResponse, Response},
     routing::any,
 };
 use mcp_lens_core::{
     cost::CostAttributor,
-    operations::Operations,
+    operations::{AdmissionRejection, Operations},
     protocol::{BrokerConfig, Downstream, LensServer, streamable_http_with_operations},
 };
 use rmcp::{
@@ -71,7 +71,7 @@ impl ServerHealth {
 
 pub(crate) struct ServerRoute {
     health: ServerHealth,
-    service: Option<McpService>,
+    service: Option<(McpService, Operations)>,
     probe: Option<(Downstream, Duration)>,
     probe_lock: Mutex<()>,
 }
@@ -95,14 +95,14 @@ impl ServerRoute {
     ) -> Self {
         let downstream = broker.downstream.clone();
         let bound = broker.timeout.min(Duration::from_secs(2));
-        let mut service = streamable_http_with_operations(broker, cost, operations);
+        let mut service = streamable_http_with_operations(broker, cost, operations.clone());
         service
             .config
             .allowed_hosts
             .extend(http.allowed_hosts.iter().cloned());
         Self {
             health: ServerHealth::new(name, true, false),
-            service: Some(service),
+            service: Some((service, operations)),
             probe: Some((downstream, bound)),
             probe_lock: Mutex::new(()),
         }
@@ -286,7 +286,7 @@ impl Registry {
 
     pub fn close_sessions(&self) {
         for route in self.routes.values() {
-            if let Some(service) = &route.service {
+            if let Some((service, _)) = &route.service {
                 service.config.cancellation_token.cancel();
             }
         }
@@ -303,11 +303,27 @@ impl Registry {
         let Some(route) = self.routes.get(name) else {
             return (StatusCode::NOT_FOUND, Json(json!({"error":"unknown_server","message":"Unknown downstream server","server_name":name,"servers":self.routes.keys().collect::<Vec<_>>()}))).into_response();
         };
-        let Some(service) = &route.service else {
+        let Some((service, operations)) = &route.service else {
             return (StatusCode::NOT_FOUND, Json(json!({"error":"disabled_server","message":"Downstream server is disabled","server_name":name}))).into_response();
         };
         if !route.available().await {
             return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"downstream_unavailable","message":"Downstream server is unavailable","server_name":name}))).into_response();
+        }
+        if request.method() == Method::POST
+            && !request.headers().contains_key("mcp-session-id")
+            && let Err(reason) = operations.check_admission(name)
+        {
+            let (error, message) = match reason {
+                AdmissionRejection::ShuttingDown => ("shutting_down", "Gateway is shutting down"),
+                AdmissionRejection::GlobalLimit | AdmissionRejection::PerServerLimit => {
+                    ("admission_rejected", "Gateway at capacity")
+                }
+            };
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error":error,"message":message,"server_name":name})),
+            )
+                .into_response();
         }
         let method = request.method().to_string();
         let start = Instant::now();
