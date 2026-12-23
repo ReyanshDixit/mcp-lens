@@ -648,7 +648,7 @@ async fn summary_contains_two_accessible_inline_svg_charts_and_unchanged_csp() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response.headers().get("content-security-policy").unwrap(),
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        "default-src 'none'; style-src 'unsafe-inline'; font-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     );
     let body = String::from_utf8(
         to_bytes(response.into_body(), 2_000_000)
@@ -670,6 +670,12 @@ async fn summary_contains_two_accessible_inline_svg_charts_and_unchanged_csp() {
     assert!(body.contains("<caption>Tools ranked by total cost in the selected range</caption>"));
     assert!(!body.contains("<script"));
     assert!(!body.contains("@import"));
+    assert_eq!(body.matches("data:font/woff;base64,").count(), 2);
+    for weight in [400, 700] {
+        assert!(body.contains(&format!(
+            "@font-face {{ font-family: \"DM Sans\"; font-style: normal; font-weight: {weight};"
+        )));
+    }
 }
 
 #[tokio::test]
