@@ -1,0 +1,70 @@
+{
+  "label": "before",
+  "fixture": {
+    "cost_events": 50,
+    "spans": 52,
+    "servers": 4,
+    "status_counts": {
+      "error": 7,
+      "ok": 39,
+      "timeout": 4
+    },
+    "from": 1797724800000,
+    "to": 1797811200000,
+    "detail_id": "00000000-0000-0000-0000-00000000041a",
+    "fixture_sha256": "993981e6e62cba942db8fdf3fe82624cfecccac5d6c648803a3f73394e9c4870"
+  },
+  "pages": {
+    "summary": {
+      "path": "/?from=1797724800000&to=1797811200000",
+      "http_status": 200,
+      "heading": "Summary",
+      "content_security_policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      "console_errors": [],
+      "external_requests": [],
+      "filename": "before-summary.png"
+    },
+    "calls": {
+      "path": "/calls?from=1797724800000&to=1797811200000&per_page=20",
+      "http_status": 200,
+      "heading": "Calls",
+      "content_security_policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      "console_errors": [],
+      "external_requests": [],
+      "filename": "before-calls.png"
+    },
+    "call-detail": {
+      "path": "/calls/00000000-0000-0000-0000-00000000041a",
+      "http_status": 200,
+      "heading": "Call detail",
+      "content_security_policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      "console_errors": [],
+      "external_requests": [],
+      "filename": "before-call-detail.png"
+    },
+    "servers": {
+      "path": "/servers",
+      "http_status": 200,
+      "heading": "Servers",
+      "content_security_policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      "console_errors": [],
+      "external_requests": [],
+      "filename": "before-servers.png"
+    },
+    "cost": {
+      "path": "/cost?from=1797724800000&to=1797811200000",
+      "http_status": 200,
+      "heading": "Cost breakdown",
+      "content_security_policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      "console_errors": [],
+      "external_requests": [],
+      "filename": "before-cost.png"
+    }
+  },
+  "viewport": [
+    1440,
+    900
+  ],
+  "binary_sha256": "3232f8437be3741a17b695e3ce6ccb89cb9683ecb50e38fbfe190054469b9c6d",
+  "gateway_exit": 0
+}

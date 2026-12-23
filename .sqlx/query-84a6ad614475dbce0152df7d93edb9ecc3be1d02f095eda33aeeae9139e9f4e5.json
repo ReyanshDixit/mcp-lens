@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT timestamp, cost_micro_cents FROM cost_events WHERE tenant_id = ? AND timestamp BETWEEN ? AND ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "timestamp",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "cost_events",
+            "name": "timestamp"
+          }
+        }
+      },
+      {
+        "name": "cost_micro_cents",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "cost_events",
+            "name": "cost_micro_cents"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "84a6ad614475dbce0152df7d93edb9ecc3be1d02f095eda33aeeae9139e9f4e5"
+}

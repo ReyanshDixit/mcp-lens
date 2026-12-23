@@ -1,3 +1,4 @@
+pub mod charts;
 mod format;
 mod routes;
 mod templates;

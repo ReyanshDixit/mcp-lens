@@ -1,0 +1,59 @@
+{
+  "default": {
+    "status": "HTTP/1.1 200 OK",
+    "csp": "content-security-policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "svg_count": 2,
+    "svg": [
+      {
+        "opening": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"560\" height=\"224\" viewBox=\"0 0 560 224\" role=\"img\" aria-label=\"Calls per 5 minutes: 2026-12-22 11:04:03 to 2026-12-23 11:04:03 UTC\" class=\"chart\">",
+        "title": "<title>Calls per 5 minutes: 2026-12-22 11:04:03 to 2026-12-23 11:04:03 UTC</title>",
+        "description": "<desc>X-axis: UTC time; Y-axis: calls per 5 minutes; maximum 0; 0 occupied buckets. Missing buckets represent zero. Partial boundary buckets include only events in the selected range.</desc>",
+        "rect_count": 0,
+        "first_rect": null
+      },
+      {
+        "opening": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"560\" height=\"224\" viewBox=\"0 0 560 224\" role=\"img\" aria-label=\"Cost per 5 minutes (USD): 2026-12-22 11:04:03 to 2026-12-23 11:04:03 UTC\" class=\"chart\">",
+        "title": "<title>Cost per 5 minutes (USD): 2026-12-22 11:04:03 to 2026-12-23 11:04:03 UTC</title>",
+        "description": "<desc>X-axis: UTC time; Y-axis: USD per 5 minutes; maximum $0.00000000 (0 micro-cents); 0 occupied buckets. Missing buckets represent zero. Partial boundary buckets include only events in the selected range.</desc>",
+        "rect_count": 0,
+        "first_rect": null
+      }
+    ]
+  },
+  "explicit-range": {
+    "status": "HTTP/1.1 200 OK",
+    "csp": "content-security-policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "svg_count": 2,
+    "svg": [
+      {
+        "opening": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"560\" height=\"224\" viewBox=\"0 0 560 224\" role=\"img\" aria-label=\"Calls per 5 minutes: 2026-12-20 00:00:00 to 2026-12-21 00:00:00 UTC\" class=\"chart\">",
+        "title": "<title>Calls per 5 minutes: 2026-12-20 00:00:00 to 2026-12-21 00:00:00 UTC</title>",
+        "description": "<desc>X-axis: UTC time; Y-axis: calls per 5 minutes; maximum 1; 50 occupied buckets. Missing buckets represent zero. Partial boundary buckets include only events in the selected range.</desc>",
+        "rect_count": 50,
+        "first_rect": "<rect x=\"12\" y=\"55\" width=\"1\" height=\"134\" stroke=\"#0a0a0a\" fill=\"#e5e5e5\">"
+      },
+      {
+        "opening": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"560\" height=\"224\" viewBox=\"0 0 560 224\" role=\"img\" aria-label=\"Cost per 5 minutes (USD): 2026-12-20 00:00:00 to 2026-12-21 00:00:00 UTC\" class=\"chart\">",
+        "title": "<title>Cost per 5 minutes (USD): 2026-12-20 00:00:00 to 2026-12-21 00:00:00 UTC</title>",
+        "description": "<desc>X-axis: UTC time; Y-axis: USD per 5 minutes; maximum $0.09607000 (9607000 micro-cents); 50 occupied buckets. Missing buckets represent zero. Partial boundary buckets include only events in the selected range.</desc>",
+        "rect_count": 50,
+        "first_rect": "<rect x=\"12\" y=\"187\" width=\"1\" height=\"2\" stroke=\"#0a0a0a\" fill=\"#e5e5e5\">"
+      }
+    ]
+  },
+  "fixture": {
+    "cost_events": 50,
+    "spans": 52,
+    "servers": 4,
+    "status_counts": {
+      "error": 7,
+      "ok": 39,
+      "timeout": 4
+    },
+    "from": 1797724800000,
+    "to": 1797811200000,
+    "detail_id": "00000000-0000-0000-0000-00000000041a",
+    "fixture_sha256": "993981e6e62cba942db8fdf3fe82624cfecccac5d6c648803a3f73394e9c4870"
+  },
+  "binary_sha256": "b3cd708d72f4f0fe2870a2d5c929967502985d9108c4d7fc817ef13a58ca3b14"
+}

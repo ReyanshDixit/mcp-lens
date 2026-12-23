@@ -427,6 +427,41 @@ impl SqliteStore {
         Ok(totals.into_iter().collect())
     }
 
+    pub async fn cost_timeseries(
+        &self,
+        tenant_id: &str,
+        from_ms: i64,
+        to_ms: i64,
+        bucket_ms: i64,
+    ) -> Result<Vec<(i64, i64, i128)>, StorageError> {
+        if bucket_ms <= 0 || from_ms > to_ms {
+            return Err(invalid(
+                "cost timeseries requires a positive bucket and ordered range",
+            ));
+        }
+
+        // SQLite SUM can overflow i64; stream matching rows into checked i128 bucket totals.
+        let mut buckets = BTreeMap::<i64, (i64, i128)>::new();
+        let mut rows = sqlx::query!("SELECT timestamp, cost_micro_cents FROM cost_events WHERE tenant_id = ? AND timestamp BETWEEN ? AND ?", tenant_id, from_ms, to_ms)
+            .fetch(&self.pool);
+        while let Some(row) = rows.try_next().await.map_err(storage_error)? {
+            // Euclidean division floors negative epochs; widening prevents intermediate overflow.
+            let width = i128::from(bucket_ms);
+            let start = i128::from(row.timestamp).div_euclid(width) * width;
+            let start = i64::try_from(start)
+                .map_err(|_| invalid("cost timeseries bucket start exceeds i64 range"))?;
+            let (count, total) = buckets.entry(start).or_default();
+            *count = count
+                .checked_add(1)
+                .ok_or_else(|| invalid("cost timeseries count exceeds i64"))?;
+            accumulate_cost(total, row.cost_micro_cents)?;
+        }
+        Ok(buckets
+            .into_iter()
+            .map(|(start, (count, total))| (start, count, total))
+            .collect())
+    }
+
     pub async fn get_tenant(&self, id: &str) -> Result<Option<Tenant>, StorageError> {
         sqlx::query_as!(
             Tenant,
@@ -503,5 +538,96 @@ mod retry_tests {
             (vec![event(42)], 1)
         );
         store.close().await;
+    }
+}
+
+#[cfg(test)]
+mod timeseries_tests {
+    use super::*;
+    use crate::phase4_tests::event;
+
+    #[tokio::test]
+    async fn cost_timeseries_uses_epoch_buckets_and_exact_totals() {
+        let store = SqliteStore::open_with_max(":memory:", 2).await.unwrap();
+        let sink = SqliteCostSink::new(&store);
+        for (index, (timestamp, cost)) in [
+            (10_000, 400),
+            (-1, 11),
+            (0, i64::MAX),
+            (9_999, i64::MAX),
+            (9_000, 5),
+            (-10_001, 13),
+            (20_000, 1000),
+            (-10_000, 7),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut value = event(index);
+            value.timestamp = timestamp;
+            value.cost_micro_cents = cost;
+            value.pricing_model = Some(PricingModel::Fixed {
+                cost_micro_cents: cost,
+            });
+            sink.record(value).await.unwrap();
+        }
+
+        let expected = vec![
+            (-10_000, 2, 18),
+            (0, 3, i128::from(i64::MAX) * 2 + 5),
+            (10_000, 1, 400),
+        ];
+        assert_eq!(
+            store
+                .cost_timeseries("default", -10_000, 10_000, 10_000)
+                .await
+                .unwrap(),
+            expected
+        );
+        assert!(
+            store
+                .cost_timeseries("unknown", -10_000, 10_000, 10_000)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .cost_timeseries("default", 10_001, 19_999, 10_000)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn cost_timeseries_rejects_invalid_ranges_and_unrepresentable_bucket_starts() {
+        let store = SqliteStore::open_with_max(":memory:", 2).await.unwrap();
+        let sink = SqliteCostSink::new(&store);
+        let mut value = event(0);
+        value.timestamp = i64::MIN;
+        sink.record(value).await.unwrap();
+
+        for (from, to, bucket) in [(1, 0, 1), (0, 1, 0), (0, 1, -1)] {
+            assert!(
+                store
+                    .cost_timeseries("default", from, to, bucket)
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(
+            store
+                .cost_timeseries("default", i64::MIN, i64::MIN, 3)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .cost_timeseries("default", i64::MIN, i64::MIN, 1)
+                .await
+                .unwrap(),
+            [(i64::MIN, 1, 10)]
+        );
     }
 }

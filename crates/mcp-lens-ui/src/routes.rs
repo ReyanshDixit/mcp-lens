@@ -96,6 +96,19 @@ impl RangeQuery {
     }
 }
 
+pub(super) fn chart_bucket_ms(range: TimeRange) -> i64 {
+    let span = i128::from(range.to) - i128::from(range.from);
+    if span <= 3_600_000 {
+        60_000
+    } else if span <= i128::from(DAY_MS) {
+        300_000
+    } else if span <= 7 * i128::from(DAY_MS) {
+        3_600_000
+    } else {
+        DAY_MS
+    }
+}
+
 pub(super) fn sort_cost(rows: &mut [(String, i128)]) {
     rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 }
@@ -139,10 +152,15 @@ pub(super) async fn summary(
             .then_with(|| a.1.cmp(&b.1))
     });
     tools.truncate(5);
+    let bucket_ms = chart_bucket_ms(range);
+    let series = state
+        .store
+        .cost_timeseries(TENANT, range.from, range.to, bucket_ms)
+        .await?;
     let legacy = state.store.summary().await?;
     Ok(render(
         StatusCode::OK,
-        templates::summary::render(range, &metrics, &tools, &legacy),
+        templates::summary::render(range, &metrics, &tools, &legacy, &series, bucket_ms),
     ))
 }
 
