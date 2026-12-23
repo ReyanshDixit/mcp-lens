@@ -654,3 +654,51 @@ fn admission_limits_config_rejects_invalid_values() {
         }
     }
 }
+
+#[test]
+fn payload_limit_config_default_override_and_validation() {
+    assert_eq!(Config::default().limits.max_payload_bytes, 10 * 1024 * 1024);
+    assert_eq!(parse(EXAMPLE).limits.max_payload_bytes, 10 * 1024 * 1024);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("payload.toml");
+    std::fs::write(&path, "[limits]\nmax_payload_bytes=512").unwrap();
+    let config = Config::load_with(Some(path.clone()), Path::new("unused"), |_| Ok(None)).unwrap();
+    assert_eq!(config.limits.max_payload_bytes, 512);
+    let config = Config::load_with(Some(path.clone()), Path::new("unused"), |key| {
+        Ok((key == "MCP_LENS_MAX_PAYLOAD_BYTES").then(|| "256".into()))
+    })
+    .unwrap();
+    assert_eq!(config.limits.max_payload_bytes, 256);
+    let error = Config::load_with(Some(path), Path::new("unused"), |key| {
+        Ok((key == "MCP_LENS_MAX_PAYLOAD_BYTES").then(|| "0".into()))
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("limits.max_payload_bytes"));
+    assert!(parse("[limits]\nmax_payload_bytes=0").validate().is_err());
+    assert!(toml::from_str::<Config>("[limits]\nmax_payload_bytes=-1").is_err());
+}
+
+#[test]
+fn header_read_timeout_defaults_overrides_and_rejects_zero() {
+    assert_eq!(Config::default().timeout.http_header_ms, 30_000);
+    assert_eq!(parse(EXAMPLE).timeout.http_header_ms, 30_000);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("mcp-lens.toml");
+    std::fs::write(&path, "[timeout]\nhttp_header_ms=123").unwrap();
+    let from_file = Config::load_with(Some(path.clone()), directory.path(), |_| Ok(None)).unwrap();
+    assert_eq!(from_file.timeout.http_header_ms, 123);
+    from_file.validate().unwrap();
+    let from_environment = Config::load_with(Some(path), directory.path(), |key| {
+        Ok((key == "MCP_LENS_HTTP_HEADER_TIMEOUT_MS").then(|| "79".to_owned()))
+    })
+    .unwrap();
+    assert_eq!(from_environment.timeout.http_header_ms, 79);
+    from_environment.validate().unwrap();
+    assert!(
+        parse("[timeout]\nhttp_header_ms=0")
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("timeout.http_header_ms")
+    );
+}

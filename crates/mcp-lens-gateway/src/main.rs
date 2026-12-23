@@ -294,9 +294,10 @@ async fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Se
             return Err(error.into());
         }
     };
-    let operations = Operations::with_limits(
+    let operations = Operations::with_payload_limit(
         config.limits.max_inflight,
         config.limits.max_inflight_per_server,
+        config.limits.max_payload_bytes,
     );
     let provider = SdkTracerProvider::builder()
         .with_resource(
@@ -353,9 +354,14 @@ async fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Se
     );
     tracing::info!(address = %listener.local_addr()?, path = %http.path, enabled_servers = ?registry.enabled_names(), bare_endpoint_enabled = registry.enabled_names().len() == 1, "gateway listening (per-server paths under base path)");
     let retention = retention.spawn(store.clone());
-    let forced = operational::serve(listener, app, operations, grace, || {
-        registry.close_sessions()
-    })
+    let forced = operational::serve(
+        listener,
+        app,
+        operations,
+        grace,
+        Duration::from_millis(config.timeout.http_header_ms),
+        || registry.close_sessions(),
+    )
     .await;
     let retention_stopped = if let Some((stop, mut task)) = retention {
         stop.send_replace(true);

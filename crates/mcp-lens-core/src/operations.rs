@@ -11,6 +11,7 @@ use tokio::sync::watch;
 
 const BUCKETS_MS: [u64; 12] = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000];
 const SERIES_LIMIT: usize = 1024;
+pub const DEFAULT_MAX_PAYLOAD_BYTES: usize = 10 * 1024 * 1024;
 
 struct Admission {
     accepting: bool,
@@ -54,6 +55,7 @@ struct Inner {
     admission: watch::Sender<Admission>,
     max_inflight: usize,
     max_inflight_per_server: usize,
+    max_payload_bytes: usize,
     forced: watch::Sender<bool>,
     connections: watch::Sender<Connections>,
     cancelled_count: AtomicUsize,
@@ -75,7 +77,20 @@ impl Operations {
     }
 
     pub fn with_limits(max_inflight: usize, max_inflight_per_server: usize) -> Self {
+        Self::with_payload_limit(
+            max_inflight,
+            max_inflight_per_server,
+            DEFAULT_MAX_PAYLOAD_BYTES,
+        )
+    }
+
+    pub fn with_payload_limit(
+        max_inflight: usize,
+        max_inflight_per_server: usize,
+        max_payload_bytes: usize,
+    ) -> Self {
         Self(Arc::new(Inner {
+            max_payload_bytes,
             max_inflight,
             max_inflight_per_server,
             admission: watch::channel(Admission {
@@ -129,6 +144,10 @@ impl Drop for ConnectionGuard {
 }
 
 impl Operations {
+    pub(crate) fn max_payload_bytes(&self) -> usize {
+        self.0.max_payload_bytes
+    }
+
     pub(crate) fn enter_connection(&self) -> Option<ConnectionGuard> {
         self.0
             .connections

@@ -262,8 +262,10 @@ Use the exact key names below. Rates and limits are integers unless otherwise sp
 | `observability.http_rate_microusd` | `MCP_LENS_HTTP_RATE_MICROUSD` | Unset | Nonnegative signed 64-bit micro-USD per legacy HTTP request; separate from tool micro-cents. |
 | `shutdown.grace_ms` | `MCP_LENS_SHUTDOWN_GRACE_MS` | `30000` | Positive unsigned 64-bit milliseconds within timer range; shared request drain budget. |
 | `timeout.downstream_ms` | `MCP_LENS_TIMEOUT_MS` | `30000` | Positive unsigned 64-bit milliseconds within timer range; downstream request deadline. |
+| `timeout.http_header_ms` | `MCP_LENS_HTTP_HEADER_TIMEOUT_MS` | `30000` | Positive unsigned 64-bit milliseconds within timer range; HTTP/1 request-header deadline, including subsequent requests on keep-alive connections. It does not time out SSE response streams. |
 | `limits.max_inflight` | `MCP_LENS_MAX_INFLIGHT` | `1024` | Positive integer; max admitted concurrent tool calls across all servers. |
 | `limits.max_inflight_per_server` | `MCP_LENS_MAX_INFLIGHT_PER_SERVER` | `256` | Positive integer; max admitted concurrent tool calls per routed server. The global limit also applies. |
+| `limits.max_payload_bytes` | `MCP_LENS_MAX_PAYLOAD_BYTES` | `10485760` | Positive integer; maximum serialized downstream tool result size in bytes. Oversize results return JSON-RPC -32005 and are attributed as errors. The limit is applied after transport decoding, not a raw wire-memory bound. rmcp independently caps JSON responses, SSE events and stdio lines at 16 MiB; exceeding those limits can fail at the transport layer before this check. |
 
 Standard OTLP exporter environment settings, including `OTEL_EXPORTER_OTLP_HEADERS` and the SDK's timeout settings, are honored by the exporter. `http_rate_microusd` is a legacy observation and does not set tool pricing. Startup logs expose URL origins only, child command presence and argument counts rather than argument values. Invalid TOML diagnostics identify the input location without dumping its contents.
 
@@ -592,6 +594,8 @@ The healthcheck must exit zero; inspect readiness for the configured server's `u
 | Release gates | Validate the RC's four native artifacts/checksums and both published container platforms before tagging stable. |
 
 <h2 align="center">Security</h2>
+
+For practical failure testing and verification, see the [test playbook](docs/test-playbook.md), [security checks](docs/security-testing.md), and [MCP compatibility matrix](docs/compatibility-matrix.md). The gateway bounds HTTP/1 header reading and decoded tool results; continue to enforce body size, idle and connection limits at ingress.
 
 Report suspected vulnerabilities privately via the instructions in [SECURITY.md](SECURITY.md).
 

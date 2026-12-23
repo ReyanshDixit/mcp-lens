@@ -68,6 +68,39 @@ fn service_error(error: ServiceError, server_name: &str) -> ErrorData {
     }
 }
 
+struct PayloadBudget {
+    remaining: usize,
+}
+
+impl std::io::Write for PayloadBudget {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.remaining = self
+            .remaining
+            .checked_sub(bytes.len())
+            .ok_or_else(|| std::io::Error::other("tool result exceeds payload budget"))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn limit_tool_result(response: ServerResult, max_bytes: usize) -> Result<ServerResult, ErrorData> {
+    let mut budget = PayloadBudget {
+        remaining: max_bytes,
+    };
+    match serde_json::to_writer(&mut budget, &response) {
+        Ok(()) => Ok(response),
+        Err(error) if error.is_io() => Err(ErrorData::new(
+            ErrorCode(-32005),
+            "Downstream tool result exceeds maximum payload size",
+            None,
+        )),
+        Err(_) => Err(ErrorData::internal_error("Invalid downstream result", None)),
+    }
+}
+
 type Reply = Result<ServerResult, ErrorData>;
 type SendReply = (Option<RequestId>, Result<(), ErrorData>);
 
@@ -410,6 +443,9 @@ impl LensServer {
                     None,
                 ))
             }
+            Ok(response) if cost_call.is_some() => {
+                limit_tool_result(response, self.operations.max_payload_bytes())
+            }
             result => result,
         };
         if let Some(span) = trace {
@@ -726,6 +762,28 @@ pub fn streamable_http_with_operations(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn payload_budget_accepts_exact_boundary_and_rejects_one_byte_more() {
+        let limit = crate::operations::DEFAULT_MAX_PAYLOAD_BYTES;
+        let response: ServerResult = serde_json::from_value(serde_json::json!({
+            "content": [{"type": "text", "text": ""}]
+        }))
+        .unwrap();
+        let overhead = serde_json::to_vec(&response).unwrap().len();
+        let response: ServerResult = serde_json::from_value(serde_json::json!({
+            "content": [{"type": "text", "text": "x".repeat(limit - overhead)}]
+        }))
+        .unwrap();
+        assert_eq!(serde_json::to_vec(&response).unwrap().len(), limit);
+        assert!(limit_tool_result(response.clone(), limit).is_ok());
+        let error = limit_tool_result(response, limit - 1).unwrap_err();
+        assert_eq!(error.code, ErrorCode(-32005));
+        assert_eq!(
+            error.message,
+            "Downstream tool result exceeds maximum payload size"
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn hanging_request_expires_at_configured_deadline() {

@@ -7,7 +7,10 @@ use opentelemetry::{
 };
 use opentelemetry_sdk::trace::SdkTracer;
 use rmcp::model::{ErrorData, RequestMetaObject, ServerResult};
-use std::{str::FromStr, time::SystemTime};
+use std::{
+    str::FromStr,
+    time::{Instant, SystemTime},
+};
 
 pub fn parse_traceparent(value: &str) -> Option<SpanContext> {
     let mut parts = value.split('-');
@@ -46,6 +49,7 @@ pub(crate) struct ToolSpan {
     span: opentelemetry_sdk::trace::Span,
     finished: bool,
     started_at: SystemTime,
+    monotonic_start: Instant,
 }
 
 impl ToolSpan {
@@ -89,6 +93,7 @@ impl ToolSpan {
         server_name: &str,
         start: SystemTime,
     ) -> Self {
+        let monotonic_start = Instant::now();
         let mut parent = Context::new();
         if let Some(raw) = meta.get("traceparent") {
             match raw.as_str().and_then(parse_traceparent) {
@@ -147,6 +152,7 @@ impl ToolSpan {
             span,
             finished: false,
             started_at: start,
+            monotonic_start,
         }
     }
 
@@ -165,9 +171,15 @@ impl ToolSpan {
         result: &Result<ServerResult, ErrorData>,
     ) -> (SystemTime, SystemTime) {
         let start = self.started_at;
-        let end = SystemTime::now();
+        let end = self.monotonic_end();
         self.finish_at(result, end);
         (start, end)
+    }
+
+    fn monotonic_end(&self) -> SystemTime {
+        self.started_at
+            .checked_add(self.monotonic_start.elapsed())
+            .unwrap_or(self.started_at)
     }
 
     fn finish_at(mut self, result: &Result<ServerResult, ErrorData>, end: SystemTime) {
@@ -202,7 +214,7 @@ impl Drop for ToolSpan {
                 .set_attribute(KeyValue::new("error.type", "cancelled"));
             self.span
                 .set_status(Status::error("Gateway request cancelled"));
-            self.span.end();
+            self.span.end_with_timestamp(self.monotonic_end());
         }
     }
 }
@@ -301,5 +313,49 @@ mod tests {
             spans[0].span_context.trace_id(),
             TraceId::from_hex("0af7651916cd43dd8448eb211c80319c").unwrap()
         );
+    }
+
+    #[test]
+    fn completion_and_cancellation_use_monotonic_duration_from_wall_anchor() {
+        use opentelemetry::trace::TracerProvider;
+        use opentelemetry_sdk::trace::{InMemorySpanExporter, Sampler, SdkTracerProvider};
+        use std::time::{Duration, UNIX_EPOCH};
+        let exporter = InMemorySpanExporter::default();
+        let provider = SdkTracerProvider::builder()
+            .with_sampler(Sampler::AlwaysOn)
+            .with_simple_exporter(exporter.clone())
+            .build();
+        let tracer = provider.tracer("monotonic-wall-anchor");
+        let anchor = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let span = ToolSpan::start_at(
+            &tracer,
+            &mut RequestMetaObject::new(),
+            "session",
+            "2025-11-25",
+            "echo",
+            anchor,
+        );
+        let monotonic_start = span.monotonic_start;
+        let (start, end) = span.finish(&Ok(ServerResult::empty(())));
+        assert_eq!(start, anchor);
+        let elapsed = end.duration_since(start).unwrap();
+        assert!(elapsed <= monotonic_start.elapsed());
+        let cancelled = ToolSpan::start_at(
+            &tracer,
+            &mut RequestMetaObject::new(),
+            "session",
+            "2025-11-25",
+            "cancelled",
+            anchor,
+        );
+        let cancelled_start = cancelled.monotonic_start;
+        drop(cancelled);
+        let spans = exporter.get_finished_spans().unwrap();
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].start_time, start);
+        assert_eq!(spans[0].end_time, end);
+        assert_eq!(spans[1].start_time, anchor);
+        assert!(spans[1].end_time.duration_since(anchor).unwrap() <= cancelled_start.elapsed());
+        assert!(matches!(spans[1].status, Status::Error { .. }));
     }
 }
