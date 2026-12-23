@@ -1,5 +1,7 @@
 use maud::{DOCTYPE, Html, html};
 
+const DM_SANS_CSS: &str = include_str!("fonts/dm-sans.css");
+
 const CSS: &str = r#"
 :root {
     color-scheme: light;
@@ -15,7 +17,7 @@ body {
     margin: 0;
     background: #ffffff;
     color: #0a0a0a;
-    font-family: "Google Sans", "Google Sans Text", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     font-size: 15px;
     line-height: 1.6;
 }
@@ -32,12 +34,12 @@ header { background: var(--surface); border-bottom: 1px solid var(--line); }
 .brand { color: var(--ink); font-size: 20px; font-weight: 700; letter-spacing: -.03em; text-decoration: none; }
 nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; }
 nav a { color: var(--muted); text-decoration: none; padding: 8px 0; }
-nav a[aria-current="page"] { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 8px; }
+nav a[aria-current="page"] { color: var(--ink); font-weight: 700; text-decoration: underline; text-underline-offset: 8px; }
 nav a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 8px; }
 main { max-width: 1200px; min-width: 0; margin: 0 auto; padding: 32px 24px 48px; }
-h1 { font-size: 32px; font-weight: 600; line-height: 1.25; margin: 0 0 8px; letter-spacing: -.035em; }
-h2 { font-size: 20px; line-height: 1.4; font-weight: 600; margin: 32px 0 16px; letter-spacing: -.015em; }
-h3 { font-size: 16px; font-weight: 600; margin: 16px 0 8px; }
+h1 { font-size: 32px; font-weight: 700; line-height: 1.25; margin: 0 0 8px; letter-spacing: -.035em; }
+h2 { font-size: 20px; line-height: 1.4; font-weight: 700; margin: 32px 0 16px; letter-spacing: -.015em; }
+h3 { font-size: 16px; font-weight: 700; margin: 16px 0 8px; }
 p { margin: 8px 0 16px; }
 a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 a:hover { text-decoration-thickness: 2px; }
@@ -46,7 +48,7 @@ a:hover { text-decoration-thickness: 2px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); gap: 16px; margin: 24px 0; }
 .card, .panel, details, .chart-card { min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
 .card span { display: block; color: var(--muted); font-size: 14px; }
-.card strong { display: block; font-size: 24px; line-height: 1.3; font-weight: 600; margin-top: 8px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.card strong { display: block; font-size: 24px; line-height: 1.3; font-weight: 700; margin-top: 8px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 16px; margin: 24px 0; align-items: start; }
 .chart-card h2, .chart-card h3 { margin: 0 0 16px; }
 .chart { display: block; width: 100%; height: auto; max-width: 100%; font-variant-numeric: tabular-nums; }
@@ -65,20 +67,20 @@ input, select, button {
     max-width: 100%;
 }
 input[type=number] { font-variant-numeric: tabular-nums; }
-button { background: var(--ink); color: var(--surface); border-color: var(--ink); font-weight: 600; padding-inline: 16px; cursor: pointer; }
+button { background: var(--ink); color: var(--surface); border-color: var(--ink); font-weight: 700; padding-inline: 16px; cursor: pointer; }
 button:hover { background: #303030; }
 .form > a { align-self: center; }
 .table-wrap { max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 table { width: 100%; min-width: 100%; border-collapse: collapse; text-align: left; }
-caption { text-align: left; color: var(--muted); font-size: 14px; font-weight: 500; padding: 16px; border-bottom: 1px solid var(--line); }
+caption { text-align: left; color: var(--muted); font-size: 14px; font-weight: 400; padding: 16px; border-bottom: 1px solid var(--line); }
 th, td { padding: 16px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
-thead th { background: var(--subtle); font-size: 13px; color: var(--muted); font-weight: 600; white-space: nowrap; }
+thead th { background: var(--subtle); font-size: 13px; color: var(--muted); font-weight: 700; white-space: nowrap; }
 tbody tr:last-child > * { border-bottom: 0; }
-tfoot { font-weight: 600; background: var(--subtle); border-top: 1px solid var(--line); }
+tfoot { font-weight: 700; background: var(--subtle); border-top: 1px solid var(--line); }
 tfoot tr:last-child > * { border-bottom: 0; }
 .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .timestamp { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.badge { display: inline-block; padding: 0 8px; min-height: 24px; border-radius: 16px; font-weight: 600; font-size: 13px; line-height: 24px; white-space: nowrap; }
+.badge { display: inline-block; padding: 0 8px; min-height: 24px; border-radius: 16px; font-weight: 700; font-size: 13px; line-height: 24px; white-space: nowrap; }
 .ok { background: #0a7c3e; color: #ffffff; }
 .error { background: #c0392b; color: #ffffff; }
 .timeout { background: #b8860b; color: #0a0a0a; }
@@ -91,7 +93,7 @@ dl { display: grid; grid-template-columns: minmax(128px, 1fr) minmax(0, 3fr); ga
 dt { color: var(--muted); }
 dd { min-width: 0; margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 details { margin-top: 24px; }
-details summary { cursor: pointer; font-weight: 600; }
+details summary { cursor: pointer; font-weight: 700; }
 details dl { margin-top: 16px; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--subtle); padding: 8px; border-radius: 8px; margin: 8px 0; }
 .span-list { margin: 16px 0; padding: 0; list-style: none; }
@@ -123,7 +125,7 @@ pub(crate) fn page(title: &str, body: Html) -> Html {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) " | mcp-lens" }
-                style { (Html::from_already_escaped_const(CSS)) }
+                style { (Html::from_already_escaped_const(DM_SANS_CSS)) (Html::from_already_escaped_const(CSS)) }
             }
             body {
                 header {
