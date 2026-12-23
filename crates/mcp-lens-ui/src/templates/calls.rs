@@ -33,7 +33,7 @@ pub(crate) fn render(params: &CallsParams, events: &[CostEvent], total: i64) -> 
             form class="form" method="get" action="/calls" {
                 label { "Server" input name="server" value=(filter.server_name.as_deref().unwrap_or("")); }
                 label { "Tool" input name="tool" value=(filter.tool_name.as_deref().unwrap_or("")); }
-            label { "Trace ID" input name="trace" value=(params.trace_id.as_deref().unwrap_or("")); }
+                label { "Trace ID" input name="trace" value=(params.trace_id.as_deref().unwrap_or("")); }
                 label { "Status" select name="status" {
                     @for (value,label) in [("","All"),("ok","ok"),("error","error"),("timeout","timeout")] {
                         option value=(value) selected[status == value] { (label) }
@@ -50,13 +50,14 @@ pub(crate) fn render(params: &CallsParams, events: &[CostEvent], total: i64) -> 
                 p { "Showing 0 of " (total) " calls" }
             } @else {
                 p { "Showing " (params.offset + 1) "-" (end) " of " (total) " calls" }
-                div class="table-wrap" {
+                div class="table-wrap" role="region" aria-label="Tool calls" tabindex="0" {
                     table {
-                        thead { tr { th { "Timestamp (UTC)" } th { "Server" } th { "Tool" } th { "Status" } th class="num" { "Latency" } th class="num" { "Cost (USD)" } th { "Detail" } } }
+                        caption { "Tool calls matching these filters" }
+                        thead { tr { th scope="col" { "Timestamp (UTC)" } th scope="col" { "Server" } th scope="col" { "Tool" } th scope="col" { "Status" } th scope="col" class="num" { "Latency" } th scope="col" class="num" { "Cost (USD)" } th scope="col" { "Detail" } } }
                         tbody {
                             @for event in events {
                                 tr {
-                                    td { (format_timestamp_ms(event.timestamp)) }
+                                    td class="timestamp" { (format_timestamp_ms(event.timestamp)) }
                                     td { (event.server_name) }
                                     td { (event.tool_name) }
                                     td { (Html::from_already_escaped_const(format_status(call_status(event.status)))) }

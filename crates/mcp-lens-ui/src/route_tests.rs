@@ -632,3 +632,84 @@ async fn overflow_inducing_costs_render_all_aggregate_sections_without_500() {
     }
     assert_eq!(breakdown.matches("$184,467,440,738.33").count(), 6);
 }
+
+#[tokio::test]
+async fn summary_contains_two_accessible_inline_svg_charts_and_unchanged_csp() {
+    let (_, app) = populated().await;
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(range("/"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get("content-security-policy").unwrap(),
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    );
+    let body = String::from_utf8(
+        to_bytes(response.into_body(), 2_000_000)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert_eq!(body.matches("<svg").count(), 2);
+    for chart in body.split("<svg").skip(1) {
+        let chart = chart.split_once("</svg>").unwrap().0;
+        assert!(chart.contains("role=\"img\""));
+        assert!(chart.contains("aria-label="));
+        assert!(chart.contains("<title>"));
+        assert!(chart.contains("<desc>"));
+        assert!(chart.contains("<rect"));
+    }
+    assert!(body.contains("1-minute buckets"));
+    assert!(body.contains("<caption>Tools ranked by total cost in the selected range</caption>"));
+    assert!(!body.contains("<script"));
+    assert!(!body.contains("@import"));
+}
+
+#[tokio::test]
+async fn summary_empty_range_renders_no_data_chart_messages() {
+    let app = router(UiState {
+        store: store().await,
+    });
+    let (status, body) = get(&app, &range("/")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("No tool calls recorded in this time range"));
+    assert!(body.matches("No data in this range").count() >= 2);
+}
+
+#[test]
+fn chart_bucket_size_changes_only_at_range_boundaries() {
+    use crate::routes::{TimeRange, chart_bucket_ms};
+    for (span, expected) in [
+        (0, 60_000),
+        (3_600_000, 60_000),
+        (3_600_001, 300_000),
+        (86_400_000, 300_000),
+        (86_400_001, 3_600_000),
+        (604_800_000, 3_600_000),
+        (604_800_001, 86_400_000),
+    ] {
+        assert_eq!(
+            chart_bucket_ms(TimeRange {
+                from: 0,
+                to: span,
+                default: false
+            }),
+            expected
+        );
+    }
+    assert_eq!(
+        chart_bucket_ms(TimeRange {
+            from: i64::MIN,
+            to: i64::MAX,
+            default: false
+        }),
+        86_400_000
+    );
+}

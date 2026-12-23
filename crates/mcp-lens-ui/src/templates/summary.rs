@@ -1,5 +1,6 @@
 use super::layout::{empty, page};
 use crate::{
+    charts,
     format::{format_aggregate_micro_cents_to_usd, format_latency_ms, format_timestamp_ms},
     routes::TimeRange,
 };
@@ -36,7 +37,23 @@ pub(crate) fn render(
     metrics: &MetricsSummary,
     tools: &[(String, String, i128)],
     legacy: &Summary,
+    series: &[(i64, i64, i128)],
+    bucket_ms: i64,
 ) -> Html {
+    let calls = series
+        .iter()
+        .map(|&(time, count, _)| (time, count))
+        .collect::<Vec<_>>();
+    let costs = series
+        .iter()
+        .map(|&(time, _, cost)| (time, cost))
+        .collect::<Vec<_>>();
+    let bucket_label = match bucket_ms {
+        60_000 => "1-minute",
+        300_000 => "5-minute",
+        3_600_000 => "1-hour",
+        _ => "1-day",
+    };
     page(
         "Summary",
         html! {
@@ -58,10 +75,27 @@ pub(crate) fn render(
                     div class="card" { span { "Failure rate" } strong { (failure_rate(metrics.failure_count,metrics.total_calls)) } }
                     div class="card" { span { "Timeouts" } strong { (metrics.timeout_count) } }
                 }
+            }
+            section aria-label="Usage charts" {
+                h2 { "Usage over time" }
+                p class="muted" { (bucket_label) " buckets (UTC). Values are totals within each bucket." }
+                div class="charts" {
+                    section class="chart-card" {
+                        h3 { "Calls over time" }
+                        (charts::calls_svg(&calls, 560, 224, range.from, range.to, bucket_ms))
+                    }
+                    section class="chart-card" {
+                        h3 { "Cost over time" }
+                        (charts::cost_svg(&costs, 560, 224, range.from, range.to, bucket_ms))
+                    }
+                }
+            }
+            @if metrics.total_calls > 0 {
                 h2 { "Top five tools by cost" }
-                div class="table-wrap" {
+                div class="table-wrap" tabindex="0" role="region" aria-label="Top five tools by cost" {
                     table {
-                        thead { tr { th { "Server" } th { "Tool" } th class="num" { "Cost (USD)" } } }
+                        caption { "Tools ranked by total cost in the selected range" }
+                        thead { tr { th scope="col" { "Server" } th scope="col" { "Tool" } th scope="col" class="num" { "Cost (USD)" } } }
                         tbody {
                             @for (server,tool,cost) in tools {
                                 tr { td { (server) } td { (tool) } td class="num" { (format_aggregate_micro_cents_to_usd(*cost)) } }

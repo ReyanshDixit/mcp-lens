@@ -1,0 +1,142 @@
+{
+  "label": "after",
+  "fixture": {
+    "cost_events": 50,
+    "spans": 52,
+    "servers": 4,
+    "status_counts": {
+      "error": 7,
+      "ok": 39,
+      "timeout": 4
+    },
+    "from": 1797724800000,
+    "to": 1797811200000,
+    "detail_id": "00000000-0000-0000-0000-00000000041a",
+    "fixture_sha256": "993981e6e62cba942db8fdf3fe82624cfecccac5d6c648803a3f73394e9c4870"
+  },
+  "pages": {
+    "summary": {
+      "path": "/?from=1797724800000&to=1797811200000",
+      "http_status": 200,
+      "heading": "Summary",
+      "content_security_policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      "console_errors": [],
+      "external_requests": [],
+      "filename": "after-summary.png",
+      "charts": [
+        {
+          "role": "img",
+          "title": "Calls per 5 minutes: 2026-12-20 00:00:00 to 2026-12-21 00:00:00 UTC",
+          "description": "X-axis: UTC time; Y-axis: calls per 5 minutes; maximum 1; 50 occupied buckets. Missing buckets represent zero. Partial boundary buckets include only events in the selected range.",
+          "aria_label": "Calls per 5 minutes: 2026-12-20 00:00:00 to 2026-12-21 00:00:00 UTC",
+          "aria_labelledby": null,
+          "aria_describedby": null,
+          "rect_count": 50,
+          "direct_rect_count": 50,
+          "visible_rect_count": 50,
+          "min_rect_height": 127.77484130859375,
+          "max_rect_height": 127.77484130859375,
+          "bottom": 843.9375,
+          "path_count": 0,
+          "view_box": "0 0 560 224"
+        },
+        {
+          "role": "img",
+          "title": "Cost per 5 minutes (USD): 2026-12-20 00:00:00 to 2026-12-21 00:00:00 UTC",
+          "description": "X-axis: UTC time; Y-axis: USD per 5 minutes; maximum $0.09607000 (9607000 micro-cents); 50 occupied buckets. Missing buckets represent zero. Partial boundary buckets include only events in the selected range.",
+          "aria_label": "Cost per 5 minutes (USD): 2026-12-20 00:00:00 to 2026-12-21 00:00:00 UTC",
+          "aria_labelledby": null,
+          "aria_describedby": null,
+          "rect_count": 50,
+          "direct_rect_count": 50,
+          "visible_rect_count": 50,
+          "min_rect_height": 1.9071044921875,
+          "max_rect_height": 127.77484130859375,
+          "bottom": 843.9375,
+          "path_count": 0,
+          "view_box": "0 0 560 224"
+        }
+      ],
+      "mobile": {
+        "viewport_width": 390,
+        "document_width": 390,
+        "charts": [
+          {
+            "width": 324,
+            "parent_width": 358
+          },
+          {
+            "width": 324,
+            "parent_width": 358
+          }
+        ]
+      }
+    },
+    "calls": {
+      "path": "/calls?from=1797724800000&to=1797811200000&per_page=20",
+      "http_status": 200,
+      "heading": "Calls",
+      "content_security_policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      "console_errors": [],
+      "external_requests": [],
+      "filename": "after-calls.png",
+      "charts": [],
+      "mobile": {
+        "viewport_width": 390,
+        "document_width": 390,
+        "charts": []
+      }
+    },
+    "call-detail": {
+      "path": "/calls/00000000-0000-0000-0000-00000000041a",
+      "http_status": 200,
+      "heading": "Call detail",
+      "content_security_policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      "console_errors": [],
+      "external_requests": [],
+      "filename": "after-call-detail.png",
+      "charts": [],
+      "mobile": {
+        "viewport_width": 390,
+        "document_width": 390,
+        "charts": []
+      }
+    },
+    "servers": {
+      "path": "/servers",
+      "http_status": 200,
+      "heading": "Servers",
+      "content_security_policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      "console_errors": [],
+      "external_requests": [],
+      "filename": "after-servers.png",
+      "charts": [],
+      "mobile": {
+        "viewport_width": 390,
+        "document_width": 390,
+        "charts": []
+      }
+    },
+    "cost": {
+      "path": "/cost?from=1797724800000&to=1797811200000",
+      "http_status": 200,
+      "heading": "Cost breakdown",
+      "content_security_policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+      "console_errors": [],
+      "external_requests": [],
+      "filename": "after-cost.png",
+      "charts": [],
+      "mobile": {
+        "viewport_width": 390,
+        "document_width": 390,
+        "charts": []
+      }
+    }
+  },
+  "viewport": [
+    1440,
+    900
+  ],
+  "binary_sha256": "b3cd708d72f4f0fe2870a2d5c929967502985d9108c4d7fc817ef13a58ca3b14",
+  "gateway_exit": 0
+}

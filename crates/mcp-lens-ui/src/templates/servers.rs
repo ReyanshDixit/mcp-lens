@@ -11,9 +11,10 @@ pub(crate) fn render(servers: &[ServerConfig]) -> Html {
             @if servers.is_empty() {
                 (empty("No servers configured"))
             } @else {
-                div class="table-wrap" {
+                div class="table-wrap" role="region" aria-label="Server configuration" tabindex="0" {
                     table {
-                        thead { tr { th { "Server" } th { "Transport" } th { "Configuration" } th { "Enabled" } th { "Default pricing model reference" } } }
+                        caption { "Configured downstream MCP servers" }
+                        thead { tr { th scope="col" { "Server" } th scope="col" { "Transport" } th scope="col" { "Configuration" } th scope="col" { "Enabled" } th scope="col" { "Default pricing model reference" } } }
                         tbody {
                             @for server in servers {
                                 tr {
@@ -38,7 +39,7 @@ pub(crate) fn render(servers: &[ServerConfig]) -> Html {
                     }
                 }
             }
-            footer { "This page reflects configuration only. Enabled means configuration-level enabled; live connection state is not tracked." }
+            p class="muted" { "This page reflects configuration only. Enabled means configuration-level enabled; live connection state is not tracked." }
         },
     )
 }

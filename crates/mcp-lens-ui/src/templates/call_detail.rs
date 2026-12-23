@@ -117,7 +117,7 @@ pub(crate) fn render(event: &CostEvent, spans: &[SpanRecord], trace_link: bool) 
             a href="/calls" { "Back to calls" }
             h1 { "Call detail" }
             p class="muted" { (event.server_name) " / " (event.tool_name) }
-            section class="panel" {
+            section class="panel" aria-label="Tool call metadata" {
                 dl {
                     dt { "Tool call ID" } dd { (event.tool_call_id) }
                     dt { "Tenant ID" } dd { (event.tenant_id) }
@@ -138,11 +138,11 @@ pub(crate) fn render(event: &CostEvent, spans: &[SpanRecord], trace_link: bool) 
                 }
             }
             h2 { "Trace hierarchy" }
-        @if trace_link {
-            @if let Some(trace) = &event.trace_id {
-                p { a href=(trace_url(trace)) { "View all calls in this trace" } }
+            @if trace_link {
+                @if let Some(trace) = &event.trace_id {
+                    p { a href=(trace_url(trace)) { "View all calls in this trace" } }
+                }
             }
-        }
             (hierarchy(spans))
         },
     )

@@ -13,15 +13,16 @@ fn table(title: &str, label: &str, rows: &[(String, i128)], total: i128) -> Html
             (empty("No costs recorded in this time range"))
             p { "Total: " (format_aggregate_micro_cents_to_usd(total)) }
         } @else {
-            div class="table-wrap" {
+            div class="table-wrap" role="region" aria-label=(title) tabindex="0" {
                 table {
-                    thead { tr { th { (label) } th class="num" { "Cost (USD)" } } }
+                    caption { (title) " in the selected time range" }
+                    thead { tr { th scope="col" { (label) } th scope="col" class="num" { "Cost (USD)" } } }
                     tbody {
                         @for (key,cost) in rows {
                             tr { td { (key) } td class="num" { (format_aggregate_micro_cents_to_usd(*cost)) } }
                         }
                     }
-                    tfoot { tr { td { "Total" } td class="num" { (format_aggregate_micro_cents_to_usd(total)) } } }
+                    tfoot { tr { th scope="row" { "Total" } td class="num" { (format_aggregate_micro_cents_to_usd(total)) } } }
                 }
             }
         }
