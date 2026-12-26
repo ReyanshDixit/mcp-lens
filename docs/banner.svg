@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-labelledby="title desc">
+  <title id="title">mcp-lens</title>
+  <desc id="desc">Animated banner showing an MCP client request passing through the mcp-lens gateway to downstream servers, with correlated traces, cost events, and local SQLite storage.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#070b12"/>
+      <stop offset="0.55" stop-color="#0d1522"/>
+      <stop offset="1" stop-color="#101826"/>
+    </linearGradient>
+    <linearGradient id="lensFill" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1b2a40"/>
+      <stop offset="1" stop-color="#0e1726"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#7dd3fc" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#7dd3fc" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#7dd3fc" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#818cf8"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#38bdf8" stop-opacity="0.38"/>
+      <stop offset="1" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="frame">
+      <rect x="0" y="0" width="1280" height="360" rx="18"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1280" height="360" fill="url(#bg)"/>
+    <g opacity="0.16" stroke="#6b829c" stroke-width="1">
+      <path d="M0 40h1280M0 80h1280M0 120h1280M0 160h1280M0 200h1280M0 240h1280M0 280h1280M0 320h1280"/>
+      <path d="M40 0v360M80 0v360M120 0v360M160 0v360M200 0v360M240 0v360M280 0v360M320 0v360M360 0v360M400 0v360M440 0v360M480 0v360M520 0v360M560 0v360M600 0v360M640 0v360M680 0v360M720 0v360M760 0v360M800 0v360M840 0v360M880 0v360M920 0v360M960 0v360M1000 0v360M1040 0v360M1080 0v360M1120 0v360M1160 0v360M1200 0v360M1240 0v360"/>
+    </g>
+    <circle cx="214" cy="180" r="118" fill="url(#glow)">
+      <animate attributeName="opacity" values="0.35;0.95;0.35" dur="2.8s" repeatCount="indefinite"/>
+    </circle>
+    <g fill="none" stroke="#38bdf8" stroke-opacity="0.55">
+      <circle cx="214" cy="180" r="92" stroke-width="1.5" stroke-dasharray="10 14">
+        <animateTransform attributeName="transform" type="rotate" from="0 214 180" to="360 214 180" dur="18s" repeatCount="indefinite"/>
+      </circle>
+    </g>
+    <g fill="none" stroke="#818cf8" stroke-opacity="0.45">
+      <circle cx="214" cy="180" r="74" stroke-width="1.25" stroke-dasharray="4 10">
+        <animateTransform attributeName="transform" type="rotate" from="360 214 180" to="0 214 180" dur="26s" repeatCount="indefinite"/>
+      </circle>
+    </g>
+    <circle cx="214" cy="180" r="58" fill="url(#lensFill)" stroke="#7dd3fc" stroke-width="2"/>
+    <circle cx="214" cy="180" r="34" fill="none" stroke="#e0f2fe" stroke-width="1.5" opacity="0.85"/>
+    <circle cx="226" cy="168" r="7" fill="#e0f2fe" opacity="0.9"/>
+    <rect x="164" y="178" width="100" height="3" rx="1.5" fill="url(#beam)">
+      <animate attributeName="y" values="132;226;132" dur="4.6s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="0.2;0.9;0.2" dur="4.6s" repeatCount="indefinite"/>
+    </rect>
+    <g fill="none" stroke="#334155" stroke-width="2">
+      <path d="M286 180h86"/>
+      <path d="M470 180h86"/>
+      <path d="M654 132h70"/>
+      <path d="M654 180h70"/>
+      <path d="M654 228h70"/>
+    </g>
+    <circle r="4.5" fill="#38bdf8">
+      <animate attributeName="cx" values="292;366;292" dur="3.4s" repeatCount="indefinite"/>
+      <animate attributeName="cy" values="180;180;180" dur="3.4s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.12;0.88;1" dur="3.4s" repeatCount="indefinite"/>
+    </circle>
+    <circle r="3.5" fill="#a5b4fc">
+      <animate attributeName="cx" values="292;366;292" dur="3.4s" begin="1.1s" repeatCount="indefinite"/>
+      <animate attributeName="cy" values="180;180;180" dur="3.4s" begin="1.1s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.12;0.88;1" dur="3.4s" begin="1.1s" repeatCount="indefinite"/>
+    </circle>
+    <circle r="4.5" fill="#38bdf8">
+      <animate attributeName="cx" values="476;550;476" dur="3.4s" repeatCount="indefinite"/>
+      <animate attributeName="cy" values="180;180;180" dur="3.4s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.12;0.88;1" dur="3.4s" repeatCount="indefinite"/>
+    </circle>
+    <circle r="3.5" fill="#67e8f9">
+      <animate attributeName="cx" values="476;550;476" dur="3.4s" begin="2.2s" repeatCount="indefinite"/>
+      <animate attributeName="cy" values="180;180;180" dur="3.4s" begin="2.2s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.12;0.88;1" dur="3.4s" begin="2.2s" repeatCount="indefinite"/>
+    </circle>
+    <rect x="372" y="148" width="98" height="64" rx="12" fill="#122033" stroke="#38bdf8" stroke-width="1.5"/>
+    <text x="421" y="176" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#dbe7f5">gateway</text>
+    <text x="421" y="196" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#9fb4cc">/mcp/{server}</text>
+    <rect x="556" y="148" width="98" height="64" rx="12" fill="#122033" stroke="#818cf8" stroke-width="1.5"/>
+    <text x="605" y="176" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#dbe7f5">broker</text>
+    <text x="605" y="196" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#9fb4cc">tools/call</text>
+    <rect x="724" y="108" width="132" height="48" rx="10" fill="#122033" stroke="#334155"/>
+    <circle cx="744" cy="132" r="5" fill="#34d399">
+      <animate attributeName="opacity" values="0.4;1;0.4" dur="3.2s" repeatCount="indefinite"/>
+    </circle>
+    <text x="758" y="136" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#dbe7f5">stdio child</text>
+    <rect x="724" y="156" width="132" height="48" rx="10" fill="#122033" stroke="#334155"/>
+    <circle cx="744" cy="180" r="5" fill="#38bdf8">
+      <animate attributeName="opacity" values="0.4;1;0.4" dur="3.2s" begin="0.6s" repeatCount="indefinite"/>
+    </circle>
+    <text x="758" y="184" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#dbe7f5">HTTP MCP</text>
+    <rect x="724" y="204" width="132" height="48" rx="10" fill="#122033" stroke="#334155"/>
+    <circle cx="744" cy="228" r="5" fill="#fbbf24">
+      <animate attributeName="opacity" values="0.4;1;0.4" dur="3.2s" begin="1.2s" repeatCount="indefinite"/>
+    </circle>
+    <text x="758" y="232" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#dbe7f5">cost + span</text>
+    <text x="900" y="128" font-family="ui-sans-serif, system-ui, sans-serif" font-size="42" font-weight="700" fill="#dbe7f5">mcp-lens</text>
+    <rect x="900" y="144" width="168" height="4" rx="2" fill="url(#accent)">
+      <animate attributeName="width" values="96;168;96" dur="5.5s" repeatCount="indefinite"/>
+    </rect>
+    <text x="900" y="176" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" fill="#8aa0b8">Self-hosted MCP observability</text>
+    <text x="900" y="200" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" fill="#8aa0b8">and integer cost attribution</text>
+    <text x="900" y="242" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#9fb4cc">OpenTelemetry spans</text>
+    <text x="900" y="262" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#9fb4cc">Prometheus /metrics</text>
+    <text x="900" y="282" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#9fb4cc">SQLite retention</text>
+    <rect x="1" y="1" width="1278" height="358" rx="17" fill="none" stroke="#1e293b" stroke-width="2"/>
+  </g>
+</svg>
