@@ -1,22 +1,36 @@
 <div align="center">
 
+<img src="docs/banner.svg" alt="mcp-lens animated banner: MCP requests flow through the gateway to downstream servers, with correlated traces, cost events, and SQLite storage" width="100%" />
+
 # mcp-lens
 
 **Self-hosted observability and cost attribution for the Model Context Protocol.**
 
+A single-binary Rust gateway that routes Streamable HTTP MCP sessions, records per-call OpenTelemetry spans, and attributes integer USD micro-cent costs in local SQLite.
+
 [![CI](https://github.com/ReyanshDixit/mcp-lens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ReyanshDixit/mcp-lens/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square)](LICENSE)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square&logo=apache&logoColor=white)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.100.1-000000?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![SQLite](https://img.shields.io/badge/SQLite-3-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
-[![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-OTLP-425CC7?style=flat-square&logo=opentelemetry&logoColor=white)](https://opentelemetry.io/)
-[![Docker](https://img.shields.io/badge/Docker-minimal%20nonroot-2496ED?style=flat-square&logo=docker&logoColor=white)](Dockerfile)
 [![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-6E56CF?style=flat-square)](https://modelcontextprotocol.io/)
+[![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-OTLP-425CC7?style=flat-square&logo=opentelemetry&logoColor=white)](https://opentelemetry.io/)
+[![Prometheus](https://img.shields.io/badge/Prometheus-metrics-E6522C?style=flat-square&logo=prometheus&logoColor=white)](https://prometheus.io/)
+[![SQLite](https://img.shields.io/badge/SQLite-3-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
+[![Docker](https://img.shields.io/badge/Docker-minimal%20nonroot-2496ED?style=flat-square&logo=docker&logoColor=white)](Dockerfile)
+
+<p>
+  <a href="#overview">Overview</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#observability">Observability</a> ·
+  <a href="#docs">Docs</a>
+</p>
 
 </div>
 
 ---
 
-<h2 align="center">What is this?</h2>
+<h2 align="center">Overview</h2>
 
 The Model Context Protocol (MCP) lets AI applications connect to servers that expose tools, resources and prompts through a common protocol. When an agent invokes a tool across that boundary, traditional application logs rarely provide a complete account of the caller, downstream server, request outcome, duration and cost together.
 
@@ -43,7 +57,59 @@ mcp-lens is a single-binary Rust gateway that accepts Streamable HTTP MCP sessio
 | Multiple MCP servers are hard to route and observe independently | Dedicated server paths, isolated sessions, bounded initialization probes and per-server metrics. Unknown, disabled or unavailable routes are rejected before creating sessions; authentication and HTTP connection limits belong at ingress; tool calls have bounded admission. |
 | Chargeback and capacity planning lack a usage breakdown | Dashboard breakdowns by server, tool and caller; retained cost and trace correlation, configurable pricing and Prometheus counters. Use observations for allocation and investigation, not as an exactly-once invoice ledger. |
 
+<h2 align="center">Dashboard</h2>
+
+These PNGs are real viewport screenshots of the running gateway against a deterministic synthetic fixture, not mockups. The fixture uses fake caller names and `example.test` addresses. Capture method, hashes and reproduction steps are in [docs/screenshots](docs/screenshots/README.md).
+
+<p align="center">
+  <img src="docs/screenshots/after-summary.png" alt="Summary dashboard showing total calls, cost, p95 latency, failures, timeouts, and usage charts from the synthetic fixture" width="48%" />
+  <img src="docs/screenshots/after-calls.png" alt="Calls dashboard listing retained tool observations with server, tool, status, latency and cost filters" width="48%" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/after-call-detail.png" alt="Call detail page showing identity, pricing, latency, trace ID and span ID for one observed tool call" width="48%" />
+  <img src="docs/screenshots/after-cost.png" alt="Cost breakdown dashboard grouping observed USD cost by server for the selected time range" width="48%" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/after-servers.png" alt="Servers dashboard listing stored downstream configuration, transport, enabled state and default pricing references" width="72%" />
+</p>
+
+The dashboard is server-rendered HTML with no JavaScript or external runtime assets. Pages use UTC timestamps and the default tenant. They are operator views, not public JSON APIs.
+
 <h2 align="center">Architecture</h2>
+
+```mermaid
+flowchart TB
+  Client["MCP client / agent"]
+  Proxy["Authenticated TLS reverse proxy<br/>operator-managed in production"]
+  Listener["Axum listener + Host validation"]
+  Ops["/healthz /readyz /metrics"]
+  UI["Dashboard: / /calls /servers /cost"]
+  Route{"MCP path routing by server slug"}
+  Broker["rmcp StreamableHttpService<br/>independent session manager per server"]
+  Stdio["stdio child process"]
+  HttpDown["Streamable HTTP downstream"]
+  Span["OpenTelemetry tool span"]
+  Cost["Async pricing + CostEvent"]
+  OTLP["OTLP collector<br/>sampled HTTP/protobuf"]
+  DB[("SQLite<br/>spans, cost_events, registry, pricing")]
+
+  Client -->|Streamable HTTP| Proxy --> Listener
+  Listener --> Ops
+  Listener --> UI
+  Listener --> Route
+  Route -->|unknown / disabled| Reject404["HTTP 404"]
+  Route -->|unavailable| Reject503["HTTP 503"]
+  Route --> Broker
+  Broker --> Stdio
+  Broker --> HttpDown
+  Broker --> Span
+  Broker --> Cost
+  Span --> OTLP
+  Span --> DB
+  Cost --> DB
+  Cost --> Metrics["Prometheus counters"]
+  UI --> DB
+```
 
 ```text
 Agent / MCP client
@@ -79,7 +145,7 @@ rmcp StreamableHttpService (independent session manager per server)
 Original result / error returned to client
 ```
 
-Tool spans include `mcp.method.name`, `mcp.session.id`, `mcp.protocol.version`, `mcp.tool.name`, `server.name` and `mcp.tool.call.id`. The invocation UUID is stored as `CostEvent.tool_call_id` and `mcp.tool.call.id`. The cost event carries the trace and span IDs from the same invocation. Pricing lookup and cost persistence are asynchronous; best-effort legacy HTTP request-span persistence is separate and has a bounded wait.
+Tool spans include `mcp.method.name`, `mcp.session.id`, `mcp.protocol.version`, `mcp.tool.name`, `server.name` and `mcp.tool.call.id`. A valid optional task ID is stored as `mcp.task.id`. The invocation UUID is stored as `CostEvent.tool_call_id` and `mcp.tool.call.id`. The cost event carries the trace and span IDs from the same invocation. Pricing lookup and cost persistence are asynchronous; best-effort legacy HTTP request-span persistence is separate and has a bounded wait.
 
 | Crate | Responsibility |
 | --- | --- |
@@ -87,6 +153,29 @@ Tool spans include `mcp.method.name`, `mcp.session.id`, `mcp.protocol.version`, 
 | `mcp-lens-gateway` | Axum listener, config validation, per-server routing, probes, service wiring and process lifecycle |
 | `mcp-lens-storage-sqlite` | Embedded migrations, transactions, pricing cache, retention and aggregation |
 | `mcp-lens-ui` | Server-rendered Maud dashboard, filtering, formatting and trace hierarchy |
+
+Workspace dependencies verified from `Cargo.toml` include Axum 0.8, rmcp 3.16, SQLx 0.9.1 with SQLite, OpenTelemetry 0.33 with OTLP HTTP/protobuf, Tokio, Maud, and tracing-subscriber. The workspace package version is `1.0.0`, edition 2024, MSRV 1.100, license Apache-2.0.
+
+<details>
+<summary>Repository structure</summary>
+
+```text
+mcp-lens/
+├── Cargo.toml                      Workspace manifest, version 1.0.0, MSRV 1.100
+├── rust-toolchain.toml             Pinned 1.100.1 with rustfmt and Clippy
+├── mcp-lens.example.toml           Local stdio fixture plus disabled HTTP server
+├── Dockerfile                      Locked release build, non-root Chainguard runtime
+├── crates/
+│   ├── mcp-lens-core/              Protocol, transports, traces, pricing, operations
+│   ├── mcp-lens-gateway/           Listener, CLI, routing, config, process lifecycle
+│   ├── mcp-lens-storage-sqlite/    SQLx migrations 0001-0004, retention, queries
+│   └── mcp-lens-ui/                Maud dashboard routes and templates
+├── docs/                           Operations, auth recipes, alerting, screenshots
+├── scripts/                        CI coverage, smokes, security, load-test helpers
+└── .github/workflows/              CI, Docker verify, tagged release
+```
+
+</details>
 
 <h2 align="center">Quick start</h2>
 
@@ -144,6 +233,30 @@ cargo build --release --locked -p mcp-lens-gateway
 ```
 
 Run only one of these processes on port 8080. Registry and pricing rows are upserted at startup; use a writable local database and restart after config changes.
+
+<details>
+<summary>CLI flags and subcommands</summary>
+
+The gateway parses a small hand-written CLI. Unknown arguments fail startup.
+
+| Flag or command | Meaning |
+| --- | --- |
+| `--config <path>` | Load this TOML file. Duplicate `--config` is an error. |
+| `--help`, `-h` | Print usage and exit 0. Does not require configuration. |
+| `--version`, `-V` | Print `mcp-lens-gateway` and the package version, then exit 0. |
+| `healthcheck` | Probe the configured listener `/healthz`. Does not start a gateway. |
+| `seed-pricing --server <name> --tool <tool-or-wildcard> --model '<json>'` | Deprecated pricing write. Prefer `[[pricing]]` in TOML. `--tool '*'` is the server-wide default. |
+
+Usage string from the binary:
+
+```text
+mcp-lens-gateway [--version] [--config <path>] [healthcheck | seed-pricing --server <name> --tool <tool-or-wildcard> --model '<json>']
+seed-pricing is deprecated; prefer [[pricing]] in mcp-lens.toml.
+```
+
+File selection when starting the gateway: explicit `--config <path>`, then `MCP_LENS_CONFIG`, then `./mcp-lens.toml` if it exists.
+
+</details>
 
 ### 4. Verify health and open the dashboard
 
@@ -245,6 +358,9 @@ Configuration is strict TOML. The first available file is selected in this order
 
 Use the exact key names below. Rates and limits are integers unless otherwise specified. An omitted optional key means no value, not an empty string.
 
+<details>
+<summary>Listener, storage, observability, shutdown, timeout and limit keys</summary>
+
 | TOML key | Environment override (first wins) | Compiled default | Validation / meaning |
 | --- | --- | --- | --- |
 | `listener.host` | `MCP_LENS_HOST`, `MCP_LENS_BIND_ADDR` (legacy) | `"127.0.0.1"` | Only IPv4 `127.0.0.1` or `0.0.0.0`; use loopback behind ingress on the same host. |
@@ -266,6 +382,8 @@ Use the exact key names below. Rates and limits are integers unless otherwise sp
 | `limits.max_inflight` | `MCP_LENS_MAX_INFLIGHT` | `1024` | Positive integer; max admitted concurrent tool calls across all servers. |
 | `limits.max_inflight_per_server` | `MCP_LENS_MAX_INFLIGHT_PER_SERVER` | `256` | Positive integer; max admitted concurrent tool calls per routed server. The global limit also applies. |
 | `limits.max_payload_bytes` | `MCP_LENS_MAX_PAYLOAD_BYTES` | `10485760` | Positive integer; maximum serialized downstream tool result size in bytes. Oversize results return JSON-RPC -32005 and are attributed as errors. The limit is applied after transport decoding, not a raw wire-memory bound. rmcp independently caps JSON responses, SSE events and stdio lines at 16 MiB; exceeding those limits can fail at the transport layer before this check. |
+
+</details>
 
 Standard OTLP exporter environment settings, including `OTEL_EXPORTER_OTLP_HEADERS` and the SDK's timeout settings, are honored by the exporter. `http_rate_microusd` is a legacy observation and does not set tool pricing. Startup logs expose URL origins only, child command presence and argument counts rather than argument values. Invalid TOML diagnostics identify the input location without dumping its contents.
 
@@ -513,7 +631,7 @@ The cost dashboard's **By task** table groups observed calls by caller subject a
 
 mcp-lens observes the MCP request/response boundary only. It cannot see an embedding model, completion API, summarization call or any other LLM operation that a downstream tool performs inside its implementation. It neither intercepts the tool's HTTP requests to an LLM provider nor infers prompt/completion token counts. Accurate per-token or explicit cost attribution requires the downstream server to participate by reporting trusted counts or a total. Fixed and Duration models are approximations; a Token model without the annotations produces a warning and zero cost. This is a structural limitation, not a promise of future automatic token detection.
 
-<h2 align="center">Operations</h2>
+<h2 align="center">Observability</h2>
 
 mcp-lens is self-hosted; operators own their own on-call. This documentation is an operational baseline, not a 24/7 SOC guarantee.
 
@@ -528,6 +646,9 @@ Start with the [operations guide](docs/operations.md), [Prometheus rules and Gra
 | `GET /readyz` | HTTP 200 JSON when initialized, accepting work, the configured server registry is loaded with an enabled server, and SQLite returns the default tenant within 250 ms. Otherwise 503. Per-server array lists `up`, `down` or `disabled`; failed enabled probes appear as `downstream:<name>` checks without themselves forcing the whole gateway unready. |
 | `GET /metrics` | Prometheus text (version 0.0.4; cache-control no-store). |
 
+<details>
+<summary>Prometheus metrics reference</summary>
+
 The instruments are:
 
 | Instrument | Type | Labels |
@@ -541,9 +662,30 @@ The instruments are:
 | `mcp_lens_retention_runs_total` | Counter | `status` (success, error); completed scheduled passes |
 | `mcp_lens_otlp_export_failures_total` | Counter | No labels; failed OTLP export invocations, not failed spans |
 
+Histogram buckets are defined in milliseconds as 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000 and 30000, then exported as seconds. Tool-metric label pairs are capped at 1024 normal series; excess pairs are grouped into `_other`. Storage operation labels are bounded to `record_cost_event`, `refresh_pricing`, `record_request_span`, `request_summary`, `metrics_summary`, `get_cost_event`, `seed_pricing`, `list_cost_events`, `cost_summary_by_server`, `cost_summary_by_tool`, `cost_summary_by_caller`, `cost_timeseries`, `get_tenant`, `register_server`, `list_servers`, `recent_spans`, `span_by_trace_id`, `record_spans`, `retain_before`, `task_id_for_call` and `cost_summary_by_task`.
+
+Example PromQL from the operations guide:
+
+```promql
+sum by (instance, server, status) (rate(mcp_lens_tool_calls_total[5m]))
+histogram_quantile(0.95, sum by (instance, server, le) (rate(mcp_lens_request_duration_seconds_bucket[5m])))
+sum by (instance, server) (rate(mcp_lens_cost_micro_cents_total[5m]))
+sum by (instance, server, reason) (increase(mcp_lens_admission_rejected_total[5m]))
+sum by (instance, operation) (increase(mcp_lens_storage_errors_total[5m]))
+sum by (instance, status) (increase(mcp_lens_retention_runs_total[1h]))
+sum by (instance) (increase(mcp_lens_otlp_export_failures_total[5m]))
+mcp_lens_inflight_requests
+```
+
+</details>
+
 Tool-metric label pairs are capped (1024 normal series, excess grouped into `_other`); counters reset on restart and may lag responses briefly. Storage counters cover failed or cancelled operations, not each internal contention retry. The retention counter includes deadline failures but excludes passes interrupted by intentional shutdown. OTLP export failures count terminal export errors reported by the SDK, not internal retries, partial-success responses, dropped batches, or individual spans. Scrape through trusted monitoring ingress. Record latency, error, timeouts and persistence failure warnings; alert on unavailable enabled servers even when global readiness is 200.
 
 Enabled servers are probed concurrently during startup with a real initialization handshake bounded by the smaller of the configured downstream deadline and two seconds, then an explicit close attempt with a separate 100 ms bound. A route last known down is rechecked on request; it returns 503 if unavailable. Actual client connections are independent and lazy per session. Probe status is not continuous health monitoring; established sessions can fail afterward.
+
+OpenTelemetry traces export over HTTP/protobuf to the configured OTLP endpoint. Sampling below `1.0` can omit spans while cost events remain. Standard exporter environment settings such as `OTEL_EXPORTER_OTLP_HEADERS` are honored. The gateway does not implement its own export retry/backoff stack.
+
+<h2 align="center">Operations</h2>
 
 ### Scaling and limits
 
@@ -741,6 +883,28 @@ pull requests, and the scheduled security check. See [stability gates](docs/stab
 The native release matrix targets x86-64/AArch64 Linux GNU and macOS, with SHA256SUMS for all four binaries. Follow the [release runbook](docs/release-runbook.md) and [withdrawal and rollback guide](docs/rollback.md); do not tag stable until the candidate on the same commit passes the complete verification gate.
 
 Keep changes focused, document behavior and limitations, write deterministic regression tests, and open draft pull requests for human review. See [CONTRIBUTING.md](CONTRIBUTING.md) for development and SQLx metadata regeneration, [VERSIONING.md](VERSIONING.md) for the release policy and [CHANGELOG.md](CHANGELOG.md) for historical changes.
+
+<h2 align="center">Docs</h2>
+
+| Document | Contents |
+| --- | --- |
+| [docs/operations.md](docs/operations.md) | Monitoring, metrics interpretation, operational baseline |
+| [docs/scaling.md](docs/scaling.md) | Admission limits, capacity planning, scale-out boundaries |
+| [docs/load-test-baseline.md](docs/load-test-baseline.md) | Measured load-test baseline |
+| [docs/alerting/](docs/alerting/) | Prometheus scrape example, alert rules, Grafana dashboard JSON |
+| [docs/runbooks/](docs/runbooks/) | Alert runbooks |
+| [docs/auth/](docs/auth/nginx-oauth2-proxy.md) | nginx, Caddy and Traefik ingress recipes |
+| [docs/security-testing.md](docs/security-testing.md) | Security verification notes |
+| [docs/test-playbook.md](docs/test-playbook.md) | Failure testing playbook |
+| [docs/compatibility-matrix.md](docs/compatibility-matrix.md) | MCP client and transport compatibility evidence |
+| [docs/screenshots/](docs/screenshots/README.md) | Real dashboard captures and reproduction steps |
+| [docs/stability-gates.md](docs/stability-gates.md) | CI documentation and stability gates |
+| [docs/release-runbook.md](docs/release-runbook.md) | Human-operated release verification |
+| [docs/rollback.md](docs/rollback.md) | Withdrawal and rollback |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Local development and SQLx metadata |
+| [SECURITY.md](SECURITY.md) | Private vulnerability reporting |
+| [VERSIONING.md](VERSIONING.md) | Semantic Versioning and release policy |
+| [CHANGELOG.md](CHANGELOG.md) | Historical changes |
 
 <h2 align="center">License</h2>
 
