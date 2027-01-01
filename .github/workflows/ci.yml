@@ -61,10 +61,18 @@ jobs:
         shell: pwsh
         run: |
           $python = (Get-Command python.exe -ErrorAction Stop).Source
-          $alias = Join-Path (Split-Path $python) 'python3.exe'
-          Copy-Item -LiteralPath $python -Destination $alias -Force
-          & $alias --version
+          $fixturePython = Join-Path (Split-Path -Parent $python) 'python3.exe'
+          if (-not (Test-Path -LiteralPath $fixturePython -PathType Leaf)) {
+            Copy-Item -LiteralPath $python -Destination $fixturePython
+          }
+          $resolved = (Get-Command python3.exe -ErrorAction Stop).Source
+          if ($resolved -ne $fixturePython) { throw 'python3.exe does not resolve to the configured Python directory' }
+          $expectedVersion = & $python --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $fixtureVersion = & $fixturePython --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($fixtureVersion -ne $expectedVersion) { throw 'python3.exe does not match the configured Python version' }
+          Write-Host $fixtureVersion
       - name: Verify native runner and fixture
         shell: bash
         env:
