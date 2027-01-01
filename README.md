@@ -6,7 +6,7 @@
 
 **Self-hosted observability and cost attribution for the Model Context Protocol.**
 
-A single-binary Rust gateway that routes Streamable HTTP MCP sessions, records per-call OpenTelemetry spans, and attributes integer USD micro-cent costs in local SQLite.
+Route MCP traffic through a single-binary Rust gateway. See which tools ran, what failed, how long each call took, and what it cost — with correlated OpenTelemetry traces and local SQLite storage.
 
 [![CI](https://github.com/ReyanshDixit/mcp-lens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ReyanshDixit/mcp-lens/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square&logo=apache&logoColor=white)](LICENSE)
@@ -19,10 +19,12 @@ A single-binary Rust gateway that routes Streamable HTTP MCP sessions, records p
 
 <p>
   <a href="#overview">Overview</a> ·
+  <a href="#dashboard">Dashboard</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#configuration">Configuration</a> ·
   <a href="#observability">Observability</a> ·
+  <a href="#security">Security</a> ·
   <a href="#docs">Docs</a>
 </p>
 
@@ -32,34 +34,33 @@ A single-binary Rust gateway that routes Streamable HTTP MCP sessions, records p
 
 <h2 align="center">Overview</h2>
 
-The Model Context Protocol (MCP) lets AI applications connect to servers that expose tools, resources and prompts through a common protocol. When an agent invokes a tool across that boundary, traditional application logs rarely provide a complete account of the caller, downstream server, request outcome, duration and cost together.
+An AI agent can call dozens of tools through the Model Context Protocol (MCP). When a request is slow, fails, or consumes more resources than expected, application logs alone may not reveal which tool caused the problem, which downstream server handled it, or how much the call cost.
 
-mcp-lens is a single-binary Rust gateway that accepts Streamable HTTP MCP sessions, routes each session to a configured stdio or HTTP server, and produces correlated OpenTelemetry spans and integer micro-cent cost events. SQLite retains observations locally, and a server-rendered dashboard, health endpoints and Prometheus metrics share the same listener. You operate the gateway and own its data; no hosted control plane is required.
+mcp-lens sits between an MCP client and its tool servers. It forwards Streamable HTTP sessions to configured stdio or HTTP downstreams, creates per-call OpenTelemetry spans and schedules cost attribution. Invocation IDs link a call’s cost and trace; an optional task ID can group calls across servers and sessions. The dashboard reads retained observations from a local SQLite database; Prometheus metrics share the same listener. No hosted control plane is required.
 
-**Who benefits**
+**Built for**
 
-- MCP platform teams operating multiple downstream servers and managing shared infrastructure.
-- AI engineers debugging agent-to-tool interactions and downstream failures.
-- SRE teams tracking call latency, error rates, timeouts and cost attribution.
-- Security teams auditing observed tool usage and caller metadata within an authenticated environment.
+- AI engineers debugging tool calls, timeouts and agent-to-server interactions.
+- MCP platform teams operating several tool servers and tracking their usage.
+- SRE and FinOps teams investigating latency, errors and observed costs by server, tool, caller or task.
 
-**When to use mcp-lens:** choose it when you run session-based MCP in production and need per-call trace and cost correlation. Use general application performance monitoring (APM) for instrumentation inside applications and LLM providers; mcp-lens complements it rather than replacing it. It is not an authentication or authorization proxy, a billing-grade ledger, or a hosted SaaS.
+Use mcp-lens to observe the MCP boundary alongside your existing application and LLM-provider instrumentation. It does not inspect hidden LLM requests inside a tool, authenticate callers, or provide a billing-grade ledger. See [Security](#security) and [Known limitations](#known-limitations) before connecting production traffic.
 
-> Release status: v1.0.0 is being prepared. Source builds are available; release-candidate native builds, checksums and Docker publication/smoke verification remain release gates. See Known limitations before using it for critical accounting.
+> **Release status:** v1.0.0 is being prepared. The source build is available; published native binaries, checksums and multi-platform image verification remain release gates. Start with the [local Quick start](#quick-start).
 
 <h2 align="center">Why mcp-lens?</h2>
 
-| Pain point | What mcp-lens provides |
+| Problem | What mcp-lens provides |
 | --- | --- |
-| You cannot see which caller invoked which tool | A cost event identifies the server, tool, caller subject and optional email/role. The identity is asserted metadata, not verified identity. |
-| You cannot trace a failing tool call across the MCP boundary | A per-call OpenTelemetry span with MCP method, session, protocol, tool, routed server and invocation UUID; W3C context propagation connects sampled spans to upstream traces. |
-| A tool uses an LLM internally and its cost is unknown | Explicit downstream cost/token annotations allow accurate attribution when the tool supplies the data. Fixed and Duration rates offer estimates otherwise. The gateway cannot inspect hidden internal LLM requests. |
-| Multiple MCP servers are hard to route and observe independently | Dedicated server paths, isolated sessions, bounded initialization probes and per-server metrics. Unknown, disabled or unavailable routes are rejected before creating sessions; authentication and HTTP connection limits belong at ingress; tool calls have bounded admission. |
-| Chargeback and capacity planning lack a usage breakdown | Dashboard breakdowns by server, tool and caller; retained cost and trace correlation, configurable pricing and Prometheus counters. Use observations for allocation and investigation, not as an exactly-once invoice ledger. |
+| Which tool ran, and why did it fail? | A per-call OpenTelemetry span with MCP method, session, protocol version, tool, server and invocation UUID. W3C trace context connects sampled spans to upstream traces. |
+| How much did a tool call cost? | Explicit downstream USD cost or token annotations; configurable Fixed, Duration and Token pricing. Hidden internal LLM calls are not automatically measured. |
+| Which caller or task generated the usage? | Correlated cost events with asserted caller metadata and optional task IDs. Explore usage by server, tool, caller or task; identity must be verified at ingress. |
+| How do multiple MCP servers stay separate? | Named routes, isolated sessions, bounded initialization probes and per-server metrics. Invalid or unavailable routes fail before session creation. |
+| What is happening under load? | Tool-call admission limits, latency histograms, failure and timeout counts, readiness, retention and graceful shutdown. HTTP connection/session limits belong at ingress. |
 
 <h2 align="center">Dashboard</h2>
 
-These PNGs are real viewport screenshots of the running gateway against a deterministic synthetic fixture, not mockups. The fixture uses fake caller names and `example.test` addresses. Capture method, hashes and reproduction steps are in [docs/screenshots](docs/screenshots/README.md).
+Inspect traffic without leaving the gateway: the summary surfaces usage and latency, the calls table leads into individual trace details, and the cost page breaks down observed spending, and the servers page lists stored downstream configuration. These are real screenshots of the running gateway with deterministic synthetic data, not mockups. See [capture and reproduction notes](docs/screenshots/README.md).
 
 <p align="center">
   <img src="docs/screenshots/after-summary.png" alt="Summary dashboard showing total calls, cost, p95 latency, failures, timeouts, and usage charts from the synthetic fixture" width="48%" />
@@ -111,6 +112,9 @@ flowchart TB
   UI --> DB
 ```
 
+<details>
+<summary>Request lifecycle (text diagram)</summary>
+
 ```text
 Agent / MCP client
   |
@@ -144,6 +148,8 @@ rmcp StreamableHttpService (independent session manager per server)
   v
 Original result / error returned to client
 ```
+
+</details>
 
 Tool spans include `mcp.method.name`, `mcp.session.id`, `mcp.protocol.version`, `mcp.tool.name`, `server.name` and `mcp.tool.call.id`. A valid optional task ID is stored as `mcp.task.id`. The invocation UUID is stored as `CostEvent.tool_call_id` and `mcp.tool.call.id`. The cost event carries the trace and span IDs from the same invocation. Pricing lookup and cost persistence are asynchronous; best-effort legacy HTTP request-span persistence is separate and has a bounded wait.
 
@@ -179,86 +185,22 @@ mcp-lens/
 
 <h2 align="center">Quick start</h2>
 
-### 1. Clone and configure
+Start with the bundled local stdio fixture. You can initialize an MCP session, make a tool call and inspect its trace and cost without an external MCP service or provider credentials.
 
-Install Rust using rustup; the repository pins Rust 1.100.1 with rustfmt and Clippy. Python 3 is required only for the included local stdio fixture.
+### 1. Clone and run
+
+Install Rust with rustup (the checkout pins Rust 1.100.1, rustfmt and Clippy) and Python 3 for the included fixture. Run the following from a terminal:
 
 ```sh
 git clone https://github.com/ReyanshDixit/mcp-lens.git
 cd mcp-lens
 cp mcp-lens.example.toml mcp-lens.toml
-```
-
-For a first local evaluation, the copied example runs a Python fixture from the source checkout; it enables `local-tools` and registers a disabled HTTP server. An OTLP collector is not required to serve the local dashboard. Do not deploy the fixture to production.
-
-### 2. Point at a real downstream server
-
-Open `mcp-lens.toml` in your editor. Replace the fixture command/arguments with a trusted real stdio MCP executable, or replace the file with this minimal HTTP configuration if your real MCP endpoint is reachable at `http://127.0.0.1:9000/mcp`. Adjust the URL and example pricing to your deployment before starting.
-
-```toml
-[listener]
-host = "127.0.0.1"
-port = 8080
-
-[storage]
-db_path = "./mcp-lens.db"
-
-[[servers]]
-name = "local-tools"
-transport = "http"
-url = "http://127.0.0.1:9000/mcp"
-enabled = true
-
-[[pricing]]
-server = "local-tools"
-model = "fixed"
-cost_micro_cents = 100000
-```
-
-If you have no real MCP server yet, leave the copied fixture configuration unchanged for the following smoke test. The fixed model is $0.001 per call, not a universal price recommendation.
-
-### 3. Start the gateway
-
-From the checkout root (relative command and database paths are relative to the process working directory):
-
-```sh
 cargo run --locked -p mcp-lens-gateway -- --config mcp-lens.toml
 ```
 
-For a long-running source-built deployment, build the release executable and run it under your process supervisor with the same configuration:
+The example enables `local-tools` and registers `remote-tools` as disabled. The gateway creates its SQLite database automatically in the checkout. An OTLP collector is optional for the local dashboard; if no collector is running, export failures may appear in logs. Leave the gateway running for the next steps; replace the test fixture before using production traffic.
 
-```sh
-cargo build --release --locked -p mcp-lens-gateway
-./target/release/mcp-lens-gateway --config mcp-lens.toml
-```
-
-Run only one of these processes on port 8080. Registry and pricing rows are upserted at startup; use a writable local database and restart after config changes.
-
-<details>
-<summary>CLI flags and subcommands</summary>
-
-The gateway parses a small hand-written CLI. Unknown arguments fail startup.
-
-| Flag or command | Meaning |
-| --- | --- |
-| `--config <path>` | Load this TOML file. Duplicate `--config` is an error. |
-| `--help`, `-h` | Print usage and exit 0. Does not require configuration. |
-| `--version`, `-V` | Print `mcp-lens-gateway` and the package version, then exit 0. |
-| `healthcheck` | Probe the configured listener `/healthz`. Does not start a gateway. |
-| `seed-pricing --server <name> --tool <tool-or-wildcard> --model '<json>'` | Deprecated pricing write. Prefer `[[pricing]]` in TOML. `--tool '*'` is the server-wide default. |
-
-Usage string from the binary:
-
-```text
-mcp-lens-gateway [--version] [--config <path>] [healthcheck | seed-pricing --server <name> --tool <tool-or-wildcard> --model '<json>']
-seed-pricing is deprecated; prefer [[pricing]] in mcp-lens.toml.
-```
-
-File selection when starting the gateway: explicit `--config <path>`, then `MCP_LENS_CONFIG`, then `./mcp-lens.toml` if it exists.
-
-</details>
-
-### 4. Verify health and open the dashboard
+### 2. Verify health and open the dashboard
 
 In a second terminal:
 
@@ -283,7 +225,7 @@ Expected health/dashboard status: `200`. Open [http://127.0.0.1:8080/](http://12
 
 An enabled server may report `down` while the gateway itself is ready; inspect the individual server status, not only the HTTP code.
 
-### 5. Connect an MCP client
+### 3. Make a tool call
 
 Configure the client to use Streamable HTTP and the selected server's URL, for example `http://127.0.0.1:8080/mcp/local-tools`. For other configured names, substitute the slug in `http://127.0.0.1:8080/mcp/{server_name}`. A single enabled server also accepts the bare `/mcp` path. The client must initialize the session, retain its session ID and use the negotiated protocol version. For a real downstream, call `tools/list` to discover that server's tools.
 
@@ -315,6 +257,69 @@ The JSON-RPC response, potentially framed as server-sent events, contains:
 ```
 
 Reload [http://127.0.0.1:8080/calls](http://127.0.0.1:8080/calls) after asynchronous persistence. The fixture's default fixed model records 100,000 micro-cents, displayed as $0.0010, for this successful call.
+
+### 4. Connect a real downstream server
+
+Stop the fixture gateway with Ctrl-C before changing the configuration.
+
+Open `mcp-lens.toml` in your editor. Replace the fixture command/arguments with a trusted real stdio MCP executable, or replace the file with this minimal HTTP configuration if the MCP endpoint is reachable at `http://127.0.0.1:9000/mcp`. Use a fresh database path to keep fixture data and stored prices out of the real deployment. Adjust the downstream URL and example pricing before starting.
+
+```toml
+[listener]
+host = "127.0.0.1"
+port = 8080
+
+[storage]
+db_path = "./mcp-lens-real.db"
+
+[[servers]]
+name = "local-tools"
+transport = "http"
+url = "http://127.0.0.1:9000/mcp"
+enabled = true
+
+[[pricing]]
+server = "local-tools"
+model = "fixed"
+cost_micro_cents = 100000
+```
+
+The example pricing is $0.001 per call, not a universal rate. Configure a suitable model or supply a downstream cost annotation. An unannotated call without a configured price records zero with a warning; a zero is not proof the tool was free. For multiple servers, see [Configuration](#configuration).
+
+### 5. Run the configured gateway
+
+Start again with the `cargo run` command in step 1. For long-running source-built deployments, use the release binary under a process supervisor:
+
+```sh
+cargo build --release --locked -p mcp-lens-gateway
+./target/release/mcp-lens-gateway --config mcp-lens.toml
+```
+
+Keep a single process on the selected port, ensure the database directory is writable, and restart after configuration changes. Relative command and database paths are resolved from the process working directory. Use the [production checklist](#production-deployment-checklist) and [Security](#security) before exposing the listener to other clients.
+
+<details>
+<summary>CLI flags and subcommands</summary>
+
+The gateway parses a small hand-written CLI. Unknown arguments fail startup.
+
+| Flag or command | Meaning |
+| --- | --- |
+| `--config <path>` | Load this TOML file. Duplicate `--config` is an error. |
+| `--help`, `-h` | Print usage and exit 0. Does not require configuration. |
+| `--version`, `-V` | Print `mcp-lens-gateway` and the package version, then exit 0. |
+| `healthcheck` | Probe the configured listener `/healthz`. Does not start a gateway. |
+| `seed-pricing --server <name> --tool <tool-or-wildcard> --model '<json>'` | Deprecated pricing write. Prefer `[[pricing]]` in TOML. `--tool '*'` is the server-wide default. |
+
+Usage string from the binary:
+
+```text
+mcp-lens-gateway [--version] [--config <path>] [healthcheck | seed-pricing --server <name> --tool <tool-or-wildcard> --model '<json>']
+seed-pricing is deprecated; prefer [[pricing]] in mcp-lens.toml.
+```
+
+File selection when starting the gateway: explicit `--config <path>`, then `MCP_LENS_CONFIG`, then `./mcp-lens.toml` if it exists.
+
+</details>
 
 ### Docker alternative
 
@@ -458,7 +463,6 @@ cargo run --locked -p mcp-lens-gateway -- --config mcp-lens.toml seed-pricing \
 ```
 
 Prices specified in TOML are upserted at startup and can overwrite a matching stored price. Restart after modifying stored pricing because the gateway loads a cache; there is no live admin configuration endpoint.
-
 
 <h2 align="center">Usage guide</h2>
 
@@ -626,7 +630,6 @@ The optional ID must be 1-128 ASCII letters, digits, hyphens, underscores, dots 
 
 The cost dashboard's **By task** table groups observed calls by caller subject and task ID across sessions and servers in the selected time window. Call detail also shows the provided ID. Reuse the ID consistently for one task, with a stable caller subject; distinct caller subjects are not merged. Metadata is self-asserted and may collide or be spoofed; trusted clients or authenticated ingress must control these fields. A task can cross time ranges, and missing, failed-to-persist, or expired observations make totals partial. No task completion event or exactly-once billing semantics are inferred. Historical calls without task IDs remain readable and are excluded from the task table. Startup applies the append-only 0004 SQLite migration; back up an existing database before upgrading and use that backup if reverting to a binary that predates the migration.
 
-
 ### Tools backed by an LLM
 
 mcp-lens observes the MCP request/response boundary only. It cannot see an embedding model, completion API, summarization call or any other LLM operation that a downstream tool performs inside its implementation. It neither intercepts the tool's HTTP requests to an LLM provider nor infers prompt/completion token counts. Accurate per-token or explicit cost attribution requires the downstream server to participate by reporting trusted counts or a total. Fixed and Duration models are approximations; a Token model without the annotations produces a warning and zero cost. This is a structural limitation, not a promise of future automatic token detection.
@@ -689,7 +692,9 @@ OpenTelemetry traces export over HTTP/protobuf to the configured OTLP endpoint. 
 
 ### Scaling and limits
 
-Set `limits.max_inflight` (default 1024) and `limits.max_inflight_per_server` (default 256) to bound admitted tool calls. Monitor `mcp_lens_admission_rejected_total` for capacity and shutdown rejections. See the [scaling guide](docs/scaling.md) and [measured load-test baseline](docs/load-test-baseline.md) for tuning, tail latency, and safe scale-out boundaries.
+Set `limits.max_inflight` (default 1024) and `limits.max_inflight_per_server` (default 256) to bound admitted tool calls. Monitor `mcp_lens_admission_rejected_total` for capacity and shutdown rejections.
+
+In the documented December 23, 2026 load-test baseline, the one-server run with 500 concurrent fixture sessions completed 2,500 of 2,500 calls in 9.653 seconds with zero errors, 1.212 s p95 end-to-end call latency, and one persisted cost event and span per successful call. This is historical evidence for a specific optimized binary, synthetic stdio workload and test environment — not a current release benchmark or production capacity guarantee. Reproduce it using the [load-test baseline](docs/load-test-baseline.md), then apply the [scaling guide](docs/scaling.md) to your real downstream mix.
 
 ### Database and retention
 
