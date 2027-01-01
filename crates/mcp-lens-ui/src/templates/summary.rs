@@ -61,8 +61,10 @@ pub(crate) fn render(
             (range_indicator(range))
             form class="form" method="get" action="/" {
                 (range_fields(range))
-                button type="submit" { "Apply range" }
-                a href="/" { "Last 24 hours" }
+                div class="form-actions" {
+                    button type="submit" { "Apply range" }
+                    a href="/" { "Last 24 hours" }
+                }
             }
             @if metrics.total_calls == 0 {
                 (empty("No tool calls recorded in this time range"))

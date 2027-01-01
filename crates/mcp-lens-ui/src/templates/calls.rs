@@ -30,7 +30,8 @@ pub(crate) fn render(params: &CallsParams, events: &[CostEvent], total: i64) -> 
         "Calls",
         html! {
             h1 { "Calls" }
-            form class="form" method="get" action="/calls" {
+            p class="muted" { "Inspect observed MCP tool calls and narrow results with filters." }
+            form class="form call-filters" method="get" action="/calls" {
                 label { "Server" input name="server" value=(filter.server_name.as_deref().unwrap_or("")); }
                 label { "Tool" input name="tool" value=(filter.tool_name.as_deref().unwrap_or("")); }
                 label { "Trace ID" input name="trace" value=(params.trace_id.as_deref().unwrap_or("")); }
@@ -42,8 +43,10 @@ pub(crate) fn render(params: &CallsParams, events: &[CostEvent], total: i64) -> 
                 label { "From (epoch ms)" input type="number" name="from" value=(filter.from_timestamp.map(|x| x.to_string()).unwrap_or_default()); }
                 label { "To (epoch ms)" input type="number" name="to" value=(filter.to_timestamp.map(|x| x.to_string()).unwrap_or_default()); }
                 label { "Per page" input type="number" min="1" max="200" name="per_page" value=(params.per_page); }
-                button type="submit" { "Apply filters" }
-                a href="/calls" { "Clear filters" }
+                div class="form-actions" {
+                    button type="submit" { "Apply filters" }
+                    a href="/calls" { "Clear filters" }
+                }
             }
             @if events.is_empty() {
                 p class="empty" { "No tool calls match these filters. " a href="/calls" { "Clear filters" } }
@@ -51,7 +54,7 @@ pub(crate) fn render(params: &CallsParams, events: &[CostEvent], total: i64) -> 
             } @else {
                 p { "Showing " (params.offset + 1) "-" (end) " of " (total) " calls" }
                 div class="table-wrap" role="region" aria-label="Tool calls" tabindex="0" {
-                    table {
+                    table class="call-table" {
                         caption { "Tool calls matching these filters" }
                         thead { tr { th scope="col" { "Timestamp (UTC)" } th scope="col" { "Server" } th scope="col" { "Tool" } th scope="col" { "Status" } th scope="col" class="num" { "Latency" } th scope="col" class="num" { "Cost (USD)" } th scope="col" { "Detail" } } }
                         tbody {
