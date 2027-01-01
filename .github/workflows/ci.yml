@@ -37,6 +37,70 @@ jobs:
       - name: Smoke 3 - bounded graceful shutdown
         run: bash scripts/run-stability-smokes.sh 3
       - run: cargo clippy --workspace --all-targets --locked --frozen -- -D warnings
+  native-platform:
+    if: github.event_name != 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Expose native Python fixture executable on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $python = (Get-Command python.exe -ErrorAction Stop).Source
+          $alias = Join-Path (Split-Path $python) 'python3.exe'
+          Copy-Item -LiteralPath $python -Destination $alias -Force
+          & $alias --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify native runner and fixture
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          rustup show
+          [[ "$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')" == "$TARGET" ]]
+          python3 --version
+      - run: cargo fetch --locked
+      - run: cargo build --release --workspace --locked --frozen
+      - name: Test native workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --workspace --locked --frozen 2>&1 | tee "$RUNNER_TEMP/native-tests.log"
+          bash scripts/count-tests.sh "$RUNNER_TEMP/native-tests.log"
+      - run: cargo clippy --workspace --all-targets --locked --frozen -- -D warnings
+      - name: Native downstream and gateway smoke
+        if: runner.os == 'macOS'
+        run: bash scripts/run-stability-smokes.sh 1
+      - name: Native multi-server isolation smoke
+        if: runner.os == 'macOS'
+        run: bash scripts/run-stability-smokes.sh 2
+      - name: Native bounded shutdown smoke
+        if: runner.os == 'macOS'
+        run: bash scripts/run-stability-smokes.sh 3
+      - name: Windows binary smoke and signal coverage boundary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & target/release/mcp-lens-gateway.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & target/release/mcp-lens-gateway.exe --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host 'POSIX SIGTERM/SIGKILL-specific integrations excluded by cfg(unix); Docker smoke is Linux-only.'
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 20

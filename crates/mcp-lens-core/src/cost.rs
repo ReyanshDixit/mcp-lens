@@ -29,29 +29,53 @@ pub struct CallerIdentity {
 }
 
 impl CallerIdentity {
+    fn valid_field(value: &str, max_bytes: usize) -> bool {
+        !value.is_empty() && value.len() <= max_bytes && value.bytes().all(|b| b.is_ascii_graphic())
+    }
+
+    pub fn valid_subject(value: &str) -> bool {
+        Self::valid_field(value, 255)
+    }
+
+    pub fn valid_email(value: &str) -> bool {
+        Self::valid_field(value, 254)
+            && value.split_once('@').is_some_and(|(local, domain)| {
+                !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+            })
+    }
+
+    pub fn valid_role(value: &str) -> bool {
+        Self::valid_field(value, 128)
+    }
+
     pub fn extract(identity: Option<&Value>, headers: Option<&HeaderMap>) -> Self {
         if let Some(object) = identity.and_then(Value::as_object) {
-            let field = |name: &str| object.get(name).and_then(Value::as_str).map(str::to_owned);
+            let field = |name: &str, validate: fn(&str) -> bool| {
+                object
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .filter(|value| validate(value))
+                    .map(str::to_owned)
+            };
             return Self {
-                subject: field("subject")
-                    .filter(|value| !value.trim().is_empty())
+                subject: field("subject", Self::valid_subject)
                     .unwrap_or_else(|| "anonymous".into()),
-                email: field("email"),
-                role: field("role"),
+                email: field("email", Self::valid_email),
+                role: field("role", Self::valid_role),
             };
         }
-        let field = |name: &str| {
+        let field = |name: &str, validate: fn(&str) -> bool| {
             headers
                 .and_then(|headers| headers.get(name))
                 .and_then(|value| value.to_str().ok())
+                .filter(|value| validate(value))
                 .map(str::to_owned)
         };
         Self {
-            subject: field("x-caller-subject")
-                .filter(|value| !value.trim().is_empty())
+            subject: field("x-caller-subject", Self::valid_subject)
                 .unwrap_or_else(|| "anonymous".into()),
-            email: field("x-caller-email"),
-            role: field("x-caller-role"),
+            email: field("x-caller-email", Self::valid_email),
+            role: field("x-caller-role", Self::valid_role),
         }
     }
 }
@@ -518,6 +542,74 @@ mod tests {
             .subject,
             "meta-subject"
         );
+    }
+
+    #[test]
+    fn identity_bounds_reject_whitespace_controls_and_malformed_fields() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-caller-subject",
+            "oidc|svc:agent/example".parse().unwrap(),
+        );
+        headers.insert("x-caller-email", "header@example.test".parse().unwrap());
+        headers.insert("x-caller-role", "team:reader".parse().unwrap());
+        let value = json!({
+            "subject": "s".repeat(255),
+            "email": format!("{}@x", "e".repeat(252)),
+            "role": "r".repeat(128)
+        });
+        let identity = CallerIdentity::extract(Some(&value), Some(&headers));
+        assert_eq!(identity.subject.len(), 255);
+        assert_eq!(identity.email.unwrap().len(), 254);
+        assert_eq!(identity.role.unwrap().len(), 128);
+        for bad_subject in [
+            json!("s".repeat(256)),
+            json!(""),
+            json!("a b"),
+            json!("a\n"),
+            json!("a\u{0000}"),
+            json!("é"),
+            json!(42),
+        ] {
+            let identity = CallerIdentity::extract(
+                Some(&json!({
+                    "subject": bad_subject, "email": "valid@example.test", "role": "admin"
+                })),
+                Some(&headers),
+            );
+            assert_eq!(identity.subject, "anonymous");
+            assert_eq!(identity.email.as_deref(), Some("valid@example.test"));
+            assert_eq!(identity.role.as_deref(), Some("admin"));
+        }
+        for bad_email in [
+            format!("{}@x", "e".repeat(253)),
+            "@domain".into(),
+            "local@".into(),
+            "local@@domain".into(),
+            "local domain@example.test".into(),
+            "no-at".into(),
+        ] {
+            let identity = CallerIdentity::extract(
+                Some(&json!({
+                    "subject": "valid", "email": bad_email, "role": "r".repeat(129)
+                })),
+                Some(&headers),
+            );
+            assert_eq!(identity.subject, "valid");
+            assert_eq!(identity.email, None);
+            assert_eq!(identity.role, None);
+        }
+        let identity = CallerIdentity::extract(Some(&json!(null)), Some(&headers));
+        assert_eq!(identity.subject, "oidc|svc:agent/example");
+        assert_eq!(identity.email.as_deref(), Some("header@example.test"));
+        assert_eq!(identity.role.as_deref(), Some("team:reader"));
+        headers.insert("x-caller-subject", "s".repeat(256).parse().unwrap());
+        headers.insert("x-caller-email", "a@@b".parse().unwrap());
+        headers.insert("x-caller-role", "reader writer".parse().unwrap());
+        let identity = CallerIdentity::extract(None, Some(&headers));
+        assert_eq!(identity.subject, "anonymous");
+        assert_eq!(identity.email, None);
+        assert_eq!(identity.role, None);
     }
 
     #[tokio::test]

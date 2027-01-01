@@ -40,7 +40,11 @@ async fn rpc(
 
 static STARTUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-async fn run_configured_gateway(from_toml: bool, sampling_ratio: f64) {
+async fn run_configured_gateway(
+    from_toml: bool,
+    sampling_ratio: f64,
+    non_loopback_ack: Option<bool>,
+) {
     let _guard = STARTUP.lock().await;
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("gateway.db");
@@ -57,6 +61,15 @@ async fn run_configured_gateway(from_toml: bool, sampling_ratio: f64) {
             "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
             "http://127.0.0.1:1/v1/traces",
         );
+    let logfile = directory.path().join("gateway.log");
+    let log = std::fs::File::create(&logfile).unwrap();
+    command.stdout(log.try_clone().unwrap()).stderr(log);
+    if let Some(acknowledged) = non_loopback_ack {
+        command.env("MCP_LENS_HOST", "0.0.0.0").env(
+            "MCP_LENS_TRUSTED_INGRESS_ACKNOWLEDGED",
+            acknowledged.to_string(),
+        );
+    }
     let model = PricingModel::Fixed {
         cost_micro_cents: 100_000,
     };
@@ -77,7 +90,17 @@ retention_days = 0
 name = "fixture"
 transport = "stdio"
 command = "python3"
-args = [{fixture}]
+args = [{fixture}, "synthetic-argv-token"]
+[[servers]]
+name = "disabled-remote"
+transport = "http"
+url = "https://synthetic-user:synthetic-password@example.test/synthetic-path?token=synthetic-query#synthetic-fragment"
+enabled = false
+[[servers]]
+name = "disabled-malformed"
+transport = "http"
+url = 'https://synthetic-backslash\@example.test/path'
+enabled = false
 [[pricing]]
 server = "fixture"
 model = "fixed"
@@ -102,7 +125,11 @@ cost_micro_cents = 100000
             .env("MCP_LENS_DOWNSTREAM_COMMAND", "python3")
             .env(
                 "MCP_LENS_DOWNSTREAM_ARGS",
-                serde_json::to_string(&[fixture]).unwrap(),
+                serde_json::to_string(&[
+                    fixture.to_string_lossy().as_ref(),
+                    "synthetic-argv-token",
+                ])
+                .unwrap(),
             )
             .env("MCP_LENS_SERVER_NAME", "fixture")
             .env("MCP_LENS_LOG_FORMAT", "text")
@@ -167,24 +194,80 @@ cost_micro_cents = 100000
         assert!(Instant::now() < deadline, "cost event was not persisted");
         sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(store.list_servers().await.unwrap()[0].name, "fixture");
+    assert!(
+        store
+            .list_servers()
+            .await
+            .unwrap()
+            .iter()
+            .any(|row| row.name == "fixture")
+    );
+    let metadata: (String, String) =
+        sqlx::query_as("SELECT command,args_json FROM server_config WHERE name='fixture'")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        metadata,
+        ("[redacted]".into(), r#"["[redacted]","[redacted]"]"#.into())
+    );
+    if from_toml {
+        let url: String =
+            sqlx::query_scalar("SELECT url FROM server_config WHERE name='disabled-remote'")
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        assert_eq!(url, "https://example.test");
+        let malformed: String =
+            sqlx::query_scalar("SELECT url FROM server_config WHERE name='disabled-malformed'")
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        assert_eq!(malformed, "<invalid URL, redacted>");
+    }
+    let html = client
+        .get(format!("{base}/servers"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!html.contains("synthetic-"));
+    assert!(html.contains("Configured (value hidden)"));
     store.close().await;
     child.kill().await.unwrap();
+    let logs = std::fs::read_to_string(logfile).unwrap();
+    assert!(!logs.contains("synthetic-"));
+    match non_loopback_ack {
+        None => assert!(!logs.contains("Non-loopback listener:")),
+        Some(acknowledged) => {
+            assert!(logs.contains("Non-loopback listener:"));
+            assert!(logs.contains("no built-in authentication"));
+            assert!(logs.contains(if acknowledged {
+                "acknowledged but not verified"
+            } else {
+                "not acknowledged"
+            }));
+        }
+    }
 }
 
 #[tokio::test]
 async fn toml_gateway_applies_pricing_to_real_mcp_call() {
-    run_configured_gateway(true, 1.0).await;
+    run_configured_gateway(true, 1.0, None).await;
 }
 
 #[tokio::test]
 async fn env_only_gateway_preserves_legacy_mcp_behavior() {
-    run_configured_gateway(false, 1.0).await;
+    run_configured_gateway(false, 1.0, None).await;
 }
 
 #[tokio::test]
 async fn zero_sampling_keeps_cost_events() {
-    run_configured_gateway(true, 0.0).await;
+    run_configured_gateway(true, 0.0, None).await;
 }
 
 #[tokio::test]
@@ -299,4 +382,10 @@ async fn native_release_cli_version_and_healthcheck_help_need_no_configuration()
         assert!(output.stderr.is_empty());
     }
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn non_loopback_listener_warns_without_breaking_real_mcp_calls() {
+    run_configured_gateway(true, 1.0, Some(false)).await;
+    run_configured_gateway(true, 1.0, Some(true)).await;
 }

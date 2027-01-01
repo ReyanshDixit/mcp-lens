@@ -1,10 +1,12 @@
 mod costs;
 mod observability;
+mod server_metadata;
 mod spans;
 pub use costs::{
-    CostEventFilter, CostEventSelection, ServerConfig, SqliteCostSink, SqlitePricingConfigSource,
-    TaskCostSummary, Tenant,
+    CostBreakdown, CostEventFilter, CostEventSelection, ServerConfig, SqliteCostSink,
+    SqlitePricingConfigSource, TaskCostSummary, Tenant,
 };
+pub use server_metadata::redact_server_url;
 pub use spans::{SpanRecord, SqliteSpanExporter};
 
 use async_trait::async_trait;
@@ -93,10 +95,15 @@ impl SqliteStore {
             pool.close().await;
             return Err(storage_error(error));
         }
-        Ok(Self {
+        let store = Self {
             pool,
             metrics: Arc::new(StorageMetrics::default()),
-        })
+        };
+        if let Err(error) = store.redact_stored_server_metadata().await {
+            store.close().await;
+            return Err(error);
+        }
+        Ok(store)
     }
 
     pub fn prometheus_metrics(&self) -> String {

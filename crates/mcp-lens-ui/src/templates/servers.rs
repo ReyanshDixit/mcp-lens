@@ -1,5 +1,4 @@
 use super::layout::{empty, page};
-use crate::format::pretty_json;
 use maud::{Html, html};
 use mcp_lens_storage_sqlite::ServerConfig;
 
@@ -17,16 +16,21 @@ pub(crate) fn render(servers: &[ServerConfig]) -> Html {
                         caption { "Configured downstream MCP servers" }
                         thead { tr { th scope="col" { "Server" } th scope="col" { "Transport" } th scope="col" { "Configuration" } th scope="col" { "Enabled" } th scope="col" { "Default pricing model reference" } } }
                         tbody {
-                            @for server in servers {
+                            @for raw_server in servers {
+                                @let server = raw_server.redacted_metadata();
                                 tr {
                                     td { (server.name) }
                                     td { (server.transport) }
                                     td {
                                         @if server.transport == "stdio" {
-                                            "Command: " (server.command.as_deref().unwrap_or("Not configured"))
-                                            @if let Some(args) = &server.args_json { pre { (pretty_json(args)) } }
+                                            "Command: " (if server.command.is_some() { "Configured (value hidden)" } else { "Not configured" })
+                                            @if let Some(args) = &server.args_json {
+                                                @if let Ok(values) = serde_json::from_str::<Vec<String>>(args) {
+                                                    p { "Arguments: " (values.len()) " (values hidden)" }
+                                                }
+                                            }
                                         } @else if server.transport == "http" {
-                                            "URL: " (server.url.as_deref().unwrap_or("Not configured"))
+                                            "URL origin: " (server.url.as_deref().unwrap_or("Not configured"))
                                         }
                                     }
                                     td {
@@ -42,4 +46,40 @@ pub(crate) fn render(servers: &[ServerConfig]) -> Html {
             }
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_server_metadata_never_reaches_rendered_html() {
+        let raw = [
+            ServerConfig {
+                name: "<historical-stdio>".into(),
+                transport: "stdio".into(),
+                command: Some("synthetic-command".into()),
+                args_json: Some(r#"["synthetic-argument"]"#.into()),
+                url: None,
+                pricing_model_id: None,
+                enabled: false,
+            },
+            ServerConfig {
+                name: "historical-http".into(),
+                transport: "http".into(),
+                command: None,
+                args_json: None,
+                url: Some("https://synthetic-user:synthetic-password@example.test/synthetic-path?token=synthetic-query#synthetic-fragment".into()),
+                pricing_model_id: Some("legacy-ref".into()),
+                enabled: false,
+            },
+        ];
+        let html = render(&raw).into_string();
+        assert!(html.contains("&lt;historical-stdio&gt;"));
+        assert!(html.contains("Configured (value hidden)"));
+        assert!(html.contains("Arguments: 1 (values hidden)"));
+        assert!(html.contains("https://example.test"));
+        assert!(html.contains("legacy-ref"));
+        assert!(!html.contains("synthetic-"));
+    }
 }

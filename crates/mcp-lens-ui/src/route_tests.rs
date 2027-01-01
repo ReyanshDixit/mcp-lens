@@ -223,9 +223,9 @@ async fn all_routes_render_populated_data_and_navigation() {
     assert_eq!(status, StatusCode::OK);
     for expected in [
         "alpha &amp; beta",
-        "python3",
-        "server.py",
-        "https://example.test/mcp",
+        "Configured (value hidden)",
+        "Arguments: 1 (values hidden)",
+        "https://example.test",
         "disabled",
         "live connection state is not tracked",
     ] {
@@ -240,6 +240,9 @@ async fn all_routes_render_populated_data_and_navigation() {
         .as_deref()
         .unwrap();
     assert!(servers.contains(price_ref));
+    assert!(!servers.contains("python3"));
+    assert!(!servers.contains("server.py"));
+    assert!(!servers.contains("https://example.test/mcp"));
     let (status, cost) = get(&app, &range("/cost")).await;
     assert_eq!(status, StatusCode::OK);
     for expected in [
@@ -427,8 +430,9 @@ async fn maud_escapes_html_characters_in_server_configuration() {
     let app = router(UiState { store });
     let (_, body) = get(&app, "/servers").await;
     assert!(body.contains("&lt;b&gt;&amp;&quot;"));
-    assert!(body.contains("&lt;cmd&gt;"));
-    assert!(body.contains("&lt;arg&gt;"));
+    assert!(body.contains("Configured (value hidden)"));
+    assert!(!body.contains("&lt;cmd&gt;"));
+    assert!(!body.contains("&lt;arg&gt;"));
     assert!(!body.contains("<cmd>"));
 }
 
@@ -776,4 +780,147 @@ async fn malformed_dashboard_queries_use_themed_error_response() {
         );
         assert!(!body.contains("duplicate field"), "{path}");
     }
+}
+
+#[tokio::test]
+async fn cost_page_caps_caller_task_groups_but_preserves_full_totals() {
+    use mcp_lens_core::cost::TaskId;
+
+    let store = store().await;
+    let sink = SqliteCostSink::new(&store);
+    for i in (0..102).rev() {
+        let mut observed = event(
+            &format!("group-{i:03}"),
+            "fs",
+            "read",
+            CallStatus::Ok,
+            1,
+            100_000_000,
+        );
+        observed.caller.subject = format!("caller-{i:03}");
+        let task = TaskId::parse(&format!("task-{i:03}")).unwrap();
+        sink.record_with_task_id(observed, Some(&task))
+            .await
+            .unwrap();
+    }
+    let mut untagged = event("untagged", "fs", "read", CallStatus::Ok, 1, 200_000_000);
+    untagged.caller.subject = "caller-000".into();
+    sink.record(untagged).await.unwrap();
+    let mut legacy = event("legacy", "fs", "read", CallStatus::Ok, 1, 500_000_000);
+    legacy.caller.subject = "legacy-valid".into();
+    sink.record_with_task_id(legacy, TaskId::parse("legacy-valid-task").as_ref())
+        .await
+        .unwrap();
+    let invalid = format!("legacy-secret-{}", "X".repeat(4096));
+    sqlx::query("UPDATE cost_events SET caller_subject = ?, task_id = ?, caller_email = ?, caller_role = ? WHERE tool_call_id = 'legacy'")
+        .bind(&invalid).bind(&invalid).bind(&invalid).bind(&invalid)
+        .execute(store.pool()).await.unwrap();
+    let mut outside = event("outside", "fs", "read", CallStatus::Ok, -1, 900_000_000);
+    outside.caller.subject = "outside-caller".into();
+    sink.record_with_task_id(outside, TaskId::parse("outside-task").as_ref())
+        .await
+        .unwrap();
+    let attributes =
+        serde_json::json!({"mcp.task.id": invalid, "mcp.method.name": "tools/call"}).to_string();
+    sqlx::query("INSERT INTO spans (tenant_id,trace_id,span_id,parent_span_id,name,start_timestamp,end_timestamp,status,attributes_json) VALUES ('default',?,'0000000000000001','0','legacy-span',?,?,'ok',?)")
+        .bind(TRACE).bind(NOW).bind(NOW + 1).bind(attributes).execute(store.pool()).await.unwrap();
+    let app = router(UiState { store });
+    let (status, body) = get(&app, &range("/cost")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, caller_tail) = body.split_once("<h2>By caller</h2>").unwrap();
+    let (callers, tasks) = caller_tail.split_once("<h2>By task</h2>").unwrap();
+    for section in [callers, tasks] {
+        assert!(section.contains("Showing 100 of 102 valid groups; 2 not shown."));
+        assert!(section.contains("1 group with invalid stored identifiers excluded from display."));
+        assert!(section.contains("Total includes all matching groups, including those not shown."));
+        let rows = section
+            .split_once("<tbody>")
+            .unwrap()
+            .1
+            .split_once("</tbody>")
+            .unwrap()
+            .0;
+        assert_eq!(rows.matches("<tr>").count(), 100);
+        for i in 0..100 {
+            assert!(rows.contains(&format!(">caller-{i:03}<")));
+            if i > 0 {
+                assert!(
+                    rows.find(&format!(">caller-{:03}<", i - 1)).unwrap()
+                        < rows.find(&format!(">caller-{i:03}<")).unwrap()
+                );
+            }
+        }
+        assert!(!rows.contains("caller-100"));
+        assert!(!rows.contains("caller-101"));
+        assert!(!rows.contains("legacy-secret-"));
+        assert!(!rows.contains("outside-caller"));
+    }
+    assert!(callers.contains("$109.00"));
+    assert!(tasks.contains("$107.00"));
+    assert!(!tasks.contains("task-100"));
+    assert!(!tasks.contains("task-101"));
+    let (status, detail) = get(&app, "/calls/legacy").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail.matches("Invalid stored value omitted").count(), 5);
+    assert!(detail.contains("tools/call"));
+    assert!(!detail.contains("legacy-secret-"));
+}
+
+#[tokio::test]
+async fn tenant_storage_partition_is_not_displayed_as_a_user_facing_feature() {
+    let (_, app) = populated().await;
+    for path in [
+        "/",
+        "/calls",
+        "/calls/call-a",
+        "/calls/absent",
+        "/servers",
+        "/cost",
+    ] {
+        let (_, body) = get(&app, path).await;
+        assert!(!body.contains("Tenant: default"), "{path}");
+        assert!(!body.contains("Tenant ID"), "{path}");
+        assert!(
+            body.contains("All timestamps are UTC. Cost data is observational."),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn invalid_only_historical_groups_show_totals_without_identifiers() {
+    use mcp_lens_core::cost::TaskId;
+
+    let store = store().await;
+    let sink = SqliteCostSink::new(&store);
+    sink.record_with_task_id(
+        event("invalid-only", "fs", "read", CallStatus::Ok, 1, 800_000_000),
+        TaskId::parse("valid-task").as_ref(),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE cost_events SET caller_subject = ?, task_id = ?")
+        .bind("x".repeat(4096))
+        .bind("y".repeat(4096))
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let app = router(UiState { store });
+    let (status, body) = get(&app, &range("/cost")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("No displayable caller IDs in this time range"));
+    assert!(body.contains("No displayable task IDs in this time range"));
+    assert!(body.contains("Total: $8.00"));
+    assert_eq!(
+        body.matches("Total includes all matching groups, including those not shown.")
+            .count(),
+        2
+    );
+    assert_eq!(
+        body.matches("1 group with invalid stored identifiers excluded from display.")
+            .count(),
+        2
+    );
+    assert!(!body.contains(&"x".repeat(4096)));
+    assert!(!body.contains(&"y".repeat(4096)));
 }

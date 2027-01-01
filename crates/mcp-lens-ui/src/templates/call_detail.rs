@@ -1,12 +1,37 @@
 use super::layout::{empty, page};
 use crate::format::{
     call_status, format_latency_ms, format_micro_cents_to_usd, format_status, format_timestamp_ms,
-    pretty_json,
 };
 use maud::{Html, html};
-use mcp_lens_core::{cost::CostEvent, pricing::CostSource};
+use mcp_lens_core::{
+    cost::{CallerIdentity, CostEvent, TaskId},
+    pricing::CostSource,
+};
 use mcp_lens_storage_sqlite::SpanRecord;
 use std::collections::{HashMap, HashSet};
+
+fn safe_value(value: Option<&str>, valid: impl FnOnce(&str) -> bool) -> &str {
+    match value {
+        Some(value) if valid(value) => value,
+        Some(_) => "Invalid stored value omitted",
+        None => "Not supplied",
+    }
+}
+
+fn span_attributes(json: &str) -> String {
+    let Ok(mut attributes) = serde_json::from_str::<serde_json::Value>(json) else {
+        return "Invalid stored attributes omitted".into();
+    };
+    if let Some(task) = attributes.get_mut("mcp.task.id")
+        && !task
+            .as_str()
+            .is_some_and(|value| TaskId::parse(value).is_some())
+    {
+        *task = serde_json::json!("Invalid stored value omitted");
+    }
+    serde_json::to_string_pretty(&attributes)
+        .unwrap_or_else(|_| "Invalid stored attributes omitted".into())
+}
 
 fn zero_parent(parent: &str) -> bool {
     parent.is_empty() || parent == "0000000000000000"
@@ -81,7 +106,7 @@ fn hierarchy(spans: &[SpanRecord]) -> Html {
                         dt { "Status" } dd { (span.status) }
                     }
                     h3 { "Attributes" }
-                    pre { (pretty_json(&span.attributes_json)) }
+                    pre { (span_attributes(&span.attributes_json)) }
                 }
             }
         }
@@ -127,16 +152,15 @@ pub(crate) fn render(
                     h2 { "Request" }
                     dl {
                         dt { "Tool call ID" } dd { (event.tool_call_id) }
-                        dt { "Task ID (client supplied)" } dd { (task_id.unwrap_or("Not supplied")) }
-                        dt { "Tenant ID" } dd { (event.tenant_id) }
+                        dt { "Task ID (client supplied)" } dd { (safe_value(task_id, |value| TaskId::parse(value).is_some())) }
                         dt { "Trace ID" } dd { (event.trace_id.as_deref().unwrap_or("Not available")) }
                         dt { "Span ID" } dd { (event.span_id.as_deref().unwrap_or("Not available")) }
                         dt { "Timestamp (UTC)" } dd { (format_timestamp_ms(event.timestamp)) " (" (event.timestamp) " ms)" }
                         dt { "Server" } dd { (event.server_name) }
                         dt { "Tool" } dd { (event.tool_name) }
-                        dt { "Caller subject" } dd { (event.caller.subject) }
-                        dt { "Caller email" } dd { (event.caller.email.as_deref().unwrap_or("Not supplied")) }
-                        dt { "Caller role" } dd { (event.caller.role.as_deref().unwrap_or("Not supplied")) }
+                        dt { "Caller subject" } dd { (safe_value(Some(&event.caller.subject), CallerIdentity::valid_subject)) }
+                        dt { "Caller email" } dd { (safe_value(event.caller.email.as_deref(), CallerIdentity::valid_email)) }
+                        dt { "Caller role" } dd { (safe_value(event.caller.role.as_deref(), CallerIdentity::valid_role)) }
                     }
                 }
                 section class="panel" aria-label="Execution details" {

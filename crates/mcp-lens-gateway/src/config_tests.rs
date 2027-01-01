@@ -217,6 +217,7 @@ fn environment_scalar_overrides_and_legacy_aliases() {
         ("MCP_LENS_HOST", "0.0.0.0"),
         ("MCP_LENS_BIND_ADDR", "127.0.0.1"),
         ("MCP_LENS_PORT", "9876"),
+        ("MCP_LENS_TRUSTED_INGRESS_ACKNOWLEDGED", "true"),
         ("MCP_LENS_PATH", "/rpc"),
         ("MCP_LENS_DATABASE", "old.db"),
         ("MCP_LENS_DB_PATH", ":memory:"),
@@ -247,6 +248,7 @@ fn environment_scalar_overrides_and_legacy_aliases() {
     .unwrap();
     assert_eq!(config.listener.host, "0.0.0.0");
     assert_eq!(config.listener.port, 9876);
+    assert!(config.listener.trusted_ingress_acknowledged);
     assert_eq!(config.listener.mcp_path, "/rpc");
     assert_eq!(config.storage.db_path, ":memory:");
     assert_eq!(config.storage.max_connections, 2);
@@ -825,4 +827,83 @@ fn allowed_origins_configuration_is_exact_and_backward_compatible() {
         );
         assert!(!error.contains("synthetic-marker"));
     }
+}
+
+#[test]
+fn non_loopback_warning_does_not_treat_acknowledgement_as_authentication() {
+    let config = parse(EXAMPLE);
+    assert!(config.listener_exposure_warning().is_none());
+    let config = parse("[listener]\nhost='0.0.0.0'");
+    let warning = config.listener_exposure_warning().unwrap();
+    assert!(warning.contains("not acknowledged"));
+    assert!(warning.contains("no built-in authentication"));
+    assert!(warning.contains("Host and Origin checks are not authentication"));
+    let config = parse("[listener]\nhost='0.0.0.0'\ntrusted_ingress_acknowledged=true");
+    let warning = config.listener_exposure_warning().unwrap();
+    assert!(warning.contains("acknowledged but not verified"));
+    assert!(warning.contains("no built-in authentication"));
+    assert!(config.http().is_ok());
+    let config = Config::load_with(None, Path::new("unused"), |key| {
+        Ok(match key {
+            "MCP_LENS_HOST" => Some("0.0.0.0".into()),
+            "MCP_LENS_TRUSTED_INGRESS_ACKNOWLEDGED" => Some("true".into()),
+            _ => None,
+        })
+    })
+    .unwrap();
+    assert!(config.listener.trusted_ingress_acknowledged);
+    assert!(
+        Config::load_with(None, Path::new("unused"), |key| {
+            Ok((key == "MCP_LENS_TRUSTED_INGRESS_ACKNOWLEDGED").then(|| "maybe".into()))
+        })
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn registry_redaction_does_not_change_actual_downstream_configuration() {
+    let config = parse(
+        r#"
+[[servers]]
+name = "local"
+transport = "stdio"
+command = "fixture-program"
+args = ["--token", "synthetic-argv"]
+[[servers]]
+name = "remote"
+transport = "http"
+url = "https://synthetic-user:synthetic-password@example.test/private-path?token=synthetic-query#synthetic-fragment"
+"#,
+    );
+    let store = SqliteStore::open_with_max(":memory:", 1).await.unwrap();
+    config.apply_registry(&store, 1).await.unwrap();
+    match config.servers[0].downstream().unwrap() {
+        super::Downstream::Stdio { program, args } => {
+            assert_eq!(program, "fixture-program");
+            assert_eq!(args, ["--token", "synthetic-argv"]);
+        }
+        _ => panic!("expected stdio"),
+    }
+    match config.servers[1].downstream().unwrap() {
+        super::Downstream::Http { url } => {
+            assert_eq!(url, config.servers[1].url.as_ref().unwrap().as_str());
+        }
+        _ => panic!("expected http"),
+    }
+    let rows: Vec<(Option<String>, Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT command,args_json,url FROM server_config ORDER BY name")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                Some("[redacted]".into()),
+                Some(r#"["[redacted]","[redacted]"]"#.into()),
+                None
+            ),
+            (None, None, Some("https://example.test".into())),
+        ]
+    );
 }

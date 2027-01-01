@@ -295,6 +295,9 @@ async fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error + Se
     config.validate_storage()?;
     config.validate_new_database_pricing()?;
     operational::init_logging(&config.observability.log_format)?;
+    if let Some(warning) = config.listener_exposure_warning() {
+        tracing::warn!("{warning}");
+    }
     let grace = Duration::from_millis(config.shutdown.grace_ms);
     let retention = persistence::RetentionConfig::new(&config.storage);
     let mut exporter = opentelemetry_otlp::SpanExporter::builder()

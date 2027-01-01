@@ -1,6 +1,6 @@
 use crate::{Downstream, HttpConfig};
 use mcp_lens_core::pricing::PricingModel;
-use mcp_lens_storage_sqlite::{ServerConfig, SqliteStore, epoch_millis};
+use mcp_lens_storage_sqlite::{ServerConfig, SqliteStore, epoch_millis, redact_server_url};
 use serde::Deserialize;
 use std::{
     collections::HashSet,
@@ -36,6 +36,7 @@ pub struct Listener {
     pub mcp_path: String,
     pub allowed_hosts: Vec<String>,
     pub allowed_origins: Vec<String>,
+    pub trusted_ingress_acknowledged: bool,
 }
 impl Default for Listener {
     fn default() -> Self {
@@ -45,6 +46,7 @@ impl Default for Listener {
             mcp_path: "/mcp".into(),
             allowed_hosts: Vec::new(),
             allowed_origins: Vec::new(),
+            trusted_ingress_acknowledged: false,
         }
     }
 }
@@ -388,6 +390,11 @@ impl Config {
                     .collect()
             };
         }
+        override_value!(
+            config.listener.trusted_ingress_acknowledged,
+            "MCP_LENS_TRUSTED_INGRESS_ACKNOWLEDGED",
+            "true or false"
+        );
         override_value!(config.storage.db_path, "MCP_LENS_DATABASE", "SQLite path");
         override_value!(config.storage.db_path, "MCP_LENS_DB_PATH", "SQLite path");
         override_value!(
@@ -808,6 +815,17 @@ impl Config {
         }
         Ok(())
     }
+    pub fn listener_exposure_warning(&self) -> Option<&'static str> {
+        if self.listener.host == "127.0.0.1" {
+            return None;
+        }
+        Some(if self.listener.trusted_ingress_acknowledged {
+            "Non-loopback listener: trusted ingress acknowledged but not verified. The gateway has no built-in authentication, authorization or TLS; Host and Origin checks are not authentication. Restrict access to a trusted network, loopback-published container port, or authenticated TLS reverse proxy."
+        } else {
+            "Non-loopback listener: trusted ingress not acknowledged. The gateway has no built-in authentication, authorization or TLS; Host and Origin checks are not authentication. Never expose directly; restrict access to a trusted network, loopback-published container port, or authenticated TLS reverse proxy before enabling listener.trusted_ingress_acknowledged."
+        })
+    }
+
     pub fn log(&self) {
         let effective_servers = self.effective_servers();
         let registry = effective_servers
@@ -843,11 +861,7 @@ impl Config {
     }
 }
 fn redact_url(value: &str) -> String {
-    reqwest::Url::parse(value)
-        .ok()
-        .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
-        .map(|url| url.origin().ascii_serialization())
-        .unwrap_or_else(|| "<invalid URL, redacted>".into())
+    redact_server_url(value)
 }
 pub fn now() -> Result<i64, Error> {
     Ok(epoch_millis(SystemTime::now())?)
@@ -863,6 +877,10 @@ mod redaction_tests {
             "https://example.test:8443"
         );
         assert_eq!(redact_url("invalid-secret-url"), "<invalid URL, redacted>");
+        assert_eq!(
+            redact_url(r"https://synthetic-token\@example.test/path"),
+            "<invalid URL, redacted>"
+        );
     }
 
     #[test]

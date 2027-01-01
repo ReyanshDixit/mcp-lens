@@ -18,6 +18,10 @@ when testing. A successful fixture test is not a vendor certification.
 | mcp-lens with DeepWiki public server | HTTPS Streamable HTTP downstream | Yes (transport only) | DeepWiki 4.0.2 / MCP 2025-11-25 | Actual initialize, tools/list and forwarding a downstream tool error; successful wiki retrieval not verified. See dated result below. |
 | Other external public MCP servers | Depends on endpoint | No | Not tested | A reachable URL is not compatibility evidence. |
 
+## Native platform verification
+
+See the [native platform checks](stability-gates.md#native-platform-checks) for the CI matrix and explicitly excluded POSIX and Docker cases. A scheduled CI job is not evidence of a passing platform until it finishes. Windows source-build verification is separate from published release assets.
+
 ## Evidence for the built-in fixture
 
 In `crates/mcp-lens-gateway/tests/multi_server.rs`,

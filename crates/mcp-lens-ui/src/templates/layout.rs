@@ -28,7 +28,7 @@ pub(crate) fn page(title: &str, body: Html) -> Html {
                 }
                 main id="content" {
                     (body)
-                    footer { "All timestamps are UTC. Tenant: default. Cost data is observational." }
+                    footer { "All timestamps are UTC. Cost data is observational." }
                 }
             }
         }

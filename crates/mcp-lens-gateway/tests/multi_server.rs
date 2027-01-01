@@ -959,7 +959,8 @@ async fn historical_non_slug_sqlite_server_is_rendered_on_dashboard() {
     assert_eq!(response.status(), StatusCode::OK);
     let html = response.text().await.unwrap();
     assert!(html.contains("<td>legacy/path name.v0</td>"));
-    assert!(html.contains("http://localhost:9000/mcp"));
+    assert!(html.contains("http://localhost:9000"));
+    assert!(!html.contains("http://localhost:9000/mcp"));
     store.close().await;
     #[cfg(unix)]
     assert!(gateway.terminate().await.success());
