@@ -670,12 +670,13 @@ async fn summary_contains_two_accessible_inline_svg_charts_and_unchanged_csp() {
     assert!(body.contains("<caption>Tools ranked by total cost in the selected range</caption>"));
     assert!(!body.contains("<script"));
     assert!(!body.contains("@import"));
-    assert_eq!(body.matches("data:font/woff;base64,").count(), 2);
-    for weight in [400, 700] {
-        assert!(body.contains(&format!(
-            "@font-face {{ font-family: \"DM Sans\"; font-style: normal; font-weight: {weight};"
-        )));
-    }
+    assert_eq!(body.matches("data:font/woff2;base64,").count(), 2);
+    assert!(body.contains(
+        "@font-face { font-family: \"Inter\"; font-style: normal; font-weight: 100 900;"
+    ));
+    assert!(!body.contains("fonts.gstatic.com"));
+    assert!(body.contains("href=\"#content\""));
+    assert!(body.contains("id=\"content\""));
 }
 
 #[tokio::test]

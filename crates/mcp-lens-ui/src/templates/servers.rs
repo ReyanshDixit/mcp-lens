@@ -8,11 +8,12 @@ pub(crate) fn render(servers: &[ServerConfig]) -> Html {
         "Servers",
         html! {
             h1 { "Servers" }
+            p class="muted" { "This page reflects configuration only. Enabled means configuration-level enabled; live connection state is not tracked." }
             @if servers.is_empty() {
                 (empty("No servers configured"))
             } @else {
                 div class="table-wrap" role="region" aria-label="Server configuration" tabindex="0" {
-                    table {
+                    table class="server-table" {
                         caption { "Configured downstream MCP servers" }
                         thead { tr { th scope="col" { "Server" } th scope="col" { "Transport" } th scope="col" { "Configuration" } th scope="col" { "Enabled" } th scope="col" { "Default pricing model reference" } } }
                         tbody {
@@ -39,7 +40,6 @@ pub(crate) fn render(servers: &[ServerConfig]) -> Html {
                     }
                 }
             }
-            p class="muted" { "This page reflects configuration only. Enabled means configuration-level enabled; live connection state is not tracked." }
         },
     )
 }

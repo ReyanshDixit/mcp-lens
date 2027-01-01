@@ -15,7 +15,7 @@ fn table(title: &str, label: &str, rows: &[(String, i128)], total: i128) -> Html
             p { "Total: " (format_aggregate_micro_cents_to_usd(total)) }
         } @else {
             div class="table-wrap" role="region" aria-label=(title) tabindex="0" {
-                table {
+                table class="cost-table" {
                     caption { (title) " in the selected time range" }
                     thead { tr { th scope="col" { (label) } th scope="col" class="num" { "Cost (USD)" } } }
                     tbody {
@@ -51,24 +51,32 @@ pub(crate) fn render(
                         option value=(server) selected[Some(server.as_str()) == selected] { (server) }
                     }
                 } }
-                button type="submit" { "Apply filters" }
-                a href="/cost" { "Last 24 hours" }
+                div class="form-actions" {
+                    button type="submit" { "Apply filters" }
+                    a href="/cost" { "Last 24 hours" }
+                }
             }
-            (table("By server","Server",breakdowns[0],totals[0]))
-            @if let Some(server) = selected { p class="muted" { "Tools for server: " (server) } }
-            (table("By tool","Tool",breakdowns[1],totals[1]))
-            (table("By caller","Caller",breakdowns[2],totals[2]))
-            h2 { "By task" }
-            p class="muted" { "Client-supplied IDs grouped by caller. Observed calls in the selected range only; missing IDs are excluded. Completion is not inferred." }
-            @if tasks.is_empty() { (empty("No task IDs recorded in this time range")) }
-            @else {
-                div class="table-wrap" role="region" aria-label="By task" tabindex="0" {
-                    table {
-                        caption { "Observed task costs in the selected time range" }
-                        thead { tr { th scope="col" { "Caller" } th scope="col" { "Task ID" } th scope="col" class="num" { "Calls" } th scope="col" class="num" { "Cost (USD)" } } }
-                        tbody {
-                            @for task in tasks {
-                                tr { td { (task.caller_subject) } td { (task.task_id) } td class="num" { (task.calls) } td class="num" { (format_aggregate_micro_cents_to_usd(task.cost_micro_cents)) } }
+            div class="cost-grid" {
+                section { (table("By server","Server",breakdowns[0],totals[0])) }
+                section {
+                    (table("By tool","Tool",breakdowns[1],totals[1]))
+                    @if let Some(server) = selected { p class="muted" { "Tools for server: " (server) } }
+                }
+                section { (table("By caller","Caller",breakdowns[2],totals[2])) }
+                section {
+                    h2 { "By task" }
+                    p class="muted" { "Client-supplied IDs grouped by caller. Observed calls in the selected range only; missing IDs are excluded. Completion is not inferred." }
+                    @if tasks.is_empty() { (empty("No task IDs recorded in this time range")) }
+                    @else {
+                        div class="table-wrap" role="region" aria-label="By task" tabindex="0" {
+                            table class="cost-table task-table" {
+                                caption { "Observed task costs in the selected time range" }
+                                thead { tr { th scope="col" { "Caller" } th scope="col" { "Task ID" } th scope="col" class="num" { "Calls" } th scope="col" class="num" { "Cost (USD)" } } }
+                                tbody {
+                                    @for task in tasks {
+                                        tr { td { (task.caller_subject) } td { (task.task_id) } td class="num" { (task.calls) } td class="num" { (format_aggregate_micro_cents_to_usd(task.cost_micro_cents)) } }
+                                    }
+                                }
                             }
                         }
                     }

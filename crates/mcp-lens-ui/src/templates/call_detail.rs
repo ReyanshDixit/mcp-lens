@@ -119,34 +119,42 @@ pub(crate) fn render(
     page(
         "Call detail",
         html! {
-            a href="/calls" { "Back to calls" }
+            p class="detail-back" { a class="link-button" href="/calls" { "Back to calls" } }
             h1 { "Call detail" }
             p class="muted" { (event.server_name) " / " (event.tool_name) }
-            section class="panel" aria-label="Tool call metadata" {
-                dl {
-                    dt { "Tool call ID" } dd { (event.tool_call_id) }
-                    dt { "Task ID (client supplied)" } dd { (task_id.unwrap_or("Not supplied")) }
-                    dt { "Tenant ID" } dd { (event.tenant_id) }
-                    dt { "Trace ID" } dd { (event.trace_id.as_deref().unwrap_or("Not available")) }
-                    dt { "Span ID" } dd { (event.span_id.as_deref().unwrap_or("Not available")) }
-                    dt { "Timestamp (UTC)" } dd { (format_timestamp_ms(event.timestamp)) " (" (event.timestamp) " ms)" }
-                    dt { "Server" } dd { (event.server_name) }
-                    dt { "Tool" } dd { (event.tool_name) }
-                    dt { "Caller subject" } dd { (event.caller.subject) }
-                    dt { "Caller email" } dd { (event.caller.email.as_deref().unwrap_or("Not supplied")) }
-                    dt { "Caller role" } dd { (event.caller.role.as_deref().unwrap_or("Not supplied")) }
-                    dt { "Pricing model" } dd { pre { (pricing) } }
-                    dt { "Cost source" } dd { (source) }
-                    dt { "Cost (micro-cents)" } dd { (event.cost_micro_cents) }
-                    dt { "Cost (USD)" } dd { (format_micro_cents_to_usd(event.cost_micro_cents)) }
-                    dt { "Latency" } dd { (format_latency_ms(event.latency_ms)) " (" (event.latency_ms) " ms)" }
-                    dt { "Status" } dd { (Html::from_already_escaped_const(format_status(call_status(event.status)))) }
+            div class="detail-grid" {
+                section class="panel" aria-label="Tool call metadata" {
+                    h2 { "Request" }
+                    dl {
+                        dt { "Tool call ID" } dd { (event.tool_call_id) }
+                        dt { "Task ID (client supplied)" } dd { (task_id.unwrap_or("Not supplied")) }
+                        dt { "Tenant ID" } dd { (event.tenant_id) }
+                        dt { "Trace ID" } dd { (event.trace_id.as_deref().unwrap_or("Not available")) }
+                        dt { "Span ID" } dd { (event.span_id.as_deref().unwrap_or("Not available")) }
+                        dt { "Timestamp (UTC)" } dd { (format_timestamp_ms(event.timestamp)) " (" (event.timestamp) " ms)" }
+                        dt { "Server" } dd { (event.server_name) }
+                        dt { "Tool" } dd { (event.tool_name) }
+                        dt { "Caller subject" } dd { (event.caller.subject) }
+                        dt { "Caller email" } dd { (event.caller.email.as_deref().unwrap_or("Not supplied")) }
+                        dt { "Caller role" } dd { (event.caller.role.as_deref().unwrap_or("Not supplied")) }
+                    }
+                }
+                section class="panel" aria-label="Execution details" {
+                    h2 { "Execution" }
+                    dl {
+                        dt { "Pricing model" } dd { pre { (pricing) } }
+                        dt { "Cost source" } dd { (source) }
+                        dt { "Cost (micro-cents)" } dd { (event.cost_micro_cents) }
+                        dt { "Cost (USD)" } dd { (format_micro_cents_to_usd(event.cost_micro_cents)) }
+                        dt { "Latency" } dd { (format_latency_ms(event.latency_ms)) " (" (event.latency_ms) " ms)" }
+                        dt { "Status" } dd { (Html::from_already_escaped_const(format_status(call_status(event.status)))) }
+                    }
                 }
             }
             h2 { "Trace hierarchy" }
             @if trace_link {
                 @if let Some(trace) = &event.trace_id {
-                    p { a href=(trace_url(trace)) { "View all calls in this trace" } }
+                    p { a class="link-button" href=(trace_url(trace)) { "View all calls in this trace" } }
                 }
             }
             (hierarchy(spans))
