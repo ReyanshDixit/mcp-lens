@@ -1,3 +1,5 @@
+mod fixture_support;
+
 #[cfg(unix)]
 #[path = "fault_injection/contention.rs"]
 mod contention;
@@ -287,9 +289,7 @@ async fn clock_jump_preserves_call_latency_and_cost() {
 
 fn gateway() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_mcp-lens-gateway"));
-    command
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap())
+    fixture_support::isolated_fixture_env(&mut command)
         .env("MCP_LENS_DOWNSTREAM_COMMAND", "python3")
         .env("MCP_LENS_DOWNSTREAM_ARGS", json!([FIXTURE]).to_string())
         .kill_on_drop(true);
