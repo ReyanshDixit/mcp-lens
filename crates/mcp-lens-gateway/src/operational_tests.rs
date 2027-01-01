@@ -485,3 +485,149 @@ async fn metrics_endpoint_reports_observed_storage_failure_and_retention_counts(
         );
     }
 }
+
+#[tokio::test]
+async fn invalid_origins_do_not_create_mcp_sessions_or_costs() {
+    let provider = SdkTracerProvider::builder().build();
+    let gateway = state(8080, fixture(), &provider).await;
+    let operations = Operations::default();
+    let sink = Arc::new(InMemoryCostSink::default());
+    let app = build_operational_app(gateway, price(sink.clone()), operations.clone());
+    let payload = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"origin-test","version":"1"}}});
+    for path in ["/mcp", "/mcp/fixture"] {
+        for origin in [
+            "https://untrusted-origin.invalid",
+            "null",
+            "http://localhost:9999",
+            "http://localhost:8080/path",
+            "http://localhost:8080?x=y",
+            "http://localhost:8080#fragment",
+            "http://user@localhost:8080",
+            "http://localhost:*",
+            "",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(path)
+                        .header("host", "localhost:8080")
+                        .header("origin", origin)
+                        .header("accept", "application/json, text/event-stream")
+                        .header("content-type", "application/json")
+                        .body(Body::from(payload.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::FORBIDDEN,
+                "{path} {origin:?}"
+            );
+            assert!(!response.headers().contains_key("mcp-session-id"));
+        }
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("host", "localhost:8080")
+                    .header("origin", "http://localhost:8080")
+                    .header("origin", "https://untrusted-origin.invalid")
+                    .header("accept", "application/json, text/event-stream")
+                    .header("content-type", "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::FORBIDDEN,
+            "duplicate Origin at {path}"
+        );
+    }
+    assert_eq!(operations.connections(), 0);
+    assert_eq!(operations.inflight(), 0);
+    assert!(sink.events().await.is_empty());
+}
+
+#[tokio::test]
+async fn local_explicit_and_absent_origins_preserve_mcp_sessions() {
+    let provider = SdkTracerProvider::builder().build();
+    let mut gateway = state(8080, fixture(), &provider).await;
+    gateway
+        .http
+        .allowed_origins
+        .push("https://console.example:443".into());
+    let operations = Operations::default();
+    let sink = Arc::new(InMemoryCostSink::default());
+    let app = build_operational_app(gateway, price(sink.clone()), operations.clone());
+    for (path, origin) in [
+        ("/mcp", None),
+        ("/mcp/fixture", Some("http://localhost:8080")),
+        ("/mcp", Some("https://console.example")),
+    ] {
+        let request = |method: &str,
+                       session: Option<&str>,
+                       payload: Option<Value>,
+                       origin: Option<&str>| {
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("host", "localhost:8080")
+                .header("accept", "application/json, text/event-stream")
+                .header("content-type", "application/json")
+                .header("mcp-protocol-version", "2025-11-25");
+            if let Some(session) = session {
+                builder = builder.header("mcp-session-id", session);
+            }
+            if let Some(origin) = origin {
+                builder = builder.header("origin", origin);
+            }
+            builder
+                .body(payload.map_or_else(Body::empty, |payload| Body::from(payload.to_string())))
+                .unwrap()
+        };
+        let response = app.clone().oneshot(request("POST", None, Some(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"origin-test","version":"1"}}})), origin)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path} {origin:?}");
+        let session = response.headers()["mcp-session-id"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let _ = to_bytes(response.into_body(), 65536).await.unwrap();
+        let response = app
+            .clone()
+            .oneshot(request(
+                "POST",
+                Some(&session),
+                Some(json!({"jsonrpc":"2.0","method":"notifications/initialized"})),
+                origin,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        for method in ["GET", "DELETE", "POST"] {
+            let response = app.clone().oneshot(request(method, Some(&session), Some(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{}}})), Some("https://untrusted-origin.invalid"))).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
+        }
+        let response = app.clone().oneshot(request("POST", Some(&session), Some(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{}}})), origin)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("\"result\""));
+        let response = app
+            .clone()
+            .oneshot(request("DELETE", Some(&session), None, origin))
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+    }
+    tokio::time::timeout(Duration::from_secs(2), sink.wait_for_count(3))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sink.events().await.len(), 3);
+}

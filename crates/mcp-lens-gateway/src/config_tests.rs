@@ -536,6 +536,7 @@ fn server_names_require_path_safe_slugs() {
         "db-primary_1",
         "Z_9",
         "_internal",
+        "_other",
         "9",
         longest.as_str(),
     ] {
@@ -546,6 +547,7 @@ fn server_names_require_path_safe_slugs() {
         "two words",
         "",
         "-bad",
+        "<overflow>",
         "db.test",
         "db%2F",
         "non\u{00e9}",
@@ -701,4 +703,126 @@ fn header_read_timeout_defaults_overrides_and_rejects_zero() {
             .to_string()
             .contains("timeout.http_header_ms")
     );
+}
+
+#[test]
+fn malformed_legacy_arguments_never_echo_values() {
+    const MARKER: &str = "synthetic-redaction-marker";
+    let dir = tempfile::tempdir().unwrap();
+    let empty = dir.path().join("empty.toml");
+    std::fs::write(&empty, "").unwrap();
+    for args in [
+        format!(r#""{MARKER}""#),
+        format!(r#"[{{"token":"{MARKER}"}}]"#),
+        format!(r#"["{MARKER}",false]"#),
+        format!(r#"{{"token":"{MARKER}""#),
+    ] {
+        let result = Config::load_with(Some(empty.clone()), Path::new("unused"), |key| {
+            Ok(match key {
+                "MCP_LENS_DOWNSTREAM_COMMAND" => Some("python3".into()),
+                "MCP_LENS_DOWNSTREAM_ARGS" => Some(args.clone()),
+                _ => None,
+            })
+        });
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("MCP_LENS_DOWNSTREAM_ARGS"), "{error}");
+        assert!(
+            !error.contains(MARKER),
+            "configuration error exposed argument value"
+        );
+    }
+    let result = Config::load_with(Some(empty.clone()), Path::new("unused"), |key| {
+        Ok(match key {
+            "MCP_LENS_DOWNSTREAM_COMMAND" => Some("python3".into()),
+            "MCP_LENS_DOWNSTREAM_ARGS" => Some(format!(r#"["{MARKER}","argument with spaces"]"#)),
+            _ => None,
+        })
+    })
+    .unwrap();
+    assert_eq!(
+        result.active_server().unwrap().args.as_deref().unwrap(),
+        [MARKER, "argument with spaces"]
+    );
+}
+
+#[test]
+fn allowed_origins_configuration_is_exact_and_backward_compatible() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("gateway.toml");
+    std::fs::write(
+        &path,
+        "[listener]\nallowed_origins=['https://console.example','http://other.example:8001']",
+    )
+    .unwrap();
+    let config = Config::load_with(Some(path.clone()), Path::new("unused"), |_| Ok(None)).unwrap();
+    let http = config.http().unwrap();
+    for origin in [
+        "https://console.example",
+        "HTTPS://CONSOLE.EXAMPLE:443",
+        "http://other.example:8001",
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+    ] {
+        assert!(http.allows_origin(origin), "{origin}");
+    }
+    for origin in [
+        "https://console.example:444",
+        "http://console.example",
+        "http://other.example:8002",
+        "http://localhost",
+        "https://localhost:8080",
+        "null",
+    ] {
+        assert!(!http.allows_origin(origin), "{origin}");
+    }
+    let config = Config::load_with(Some(path.clone()), Path::new("unused"), |key| {
+        Ok((key == "MCP_LENS_ALLOWED_ORIGINS")
+            .then(|| " https://another.example:8443 , http://frontend.example ".into()))
+    })
+    .unwrap();
+    assert_eq!(
+        config.listener.allowed_origins,
+        ["https://another.example:8443", "http://frontend.example"]
+    );
+    let http = config.http().unwrap();
+    assert!(http.allows_origin("http://frontend.example:80"));
+    assert!(!http.allows_origin("http://frontend.example:8080"));
+    assert!(http.allows_origin("https://another.example:8443"));
+    assert!(!http.allows_origin("https://console.example"));
+    let config = Config::load_with(Some(path), Path::new("unused"), |key| {
+        Ok((key == "MCP_LENS_ALLOWED_ORIGINS").then(String::new))
+    })
+    .unwrap();
+    assert!(config.listener.allowed_origins.is_empty());
+    assert!(
+        config
+            .http()
+            .unwrap()
+            .allows_origin("http://localhost:8080")
+    );
+    for origin in [
+        "",
+        "null",
+        "*",
+        "https://*.example",
+        "https://example.com:*",
+        "https://example.com/",
+        "https://example.com/path",
+        "https://example.com?query",
+        "https://example.com#frag",
+        "https://synthetic-marker@example.com",
+        "https://example.com:0",
+        "https://example.com:65536",
+        "file://example.com",
+        "https://127.1",
+    ] {
+        let mut config = Config::default();
+        config.listener.allowed_origins = vec![origin.into()];
+        let error = config.http().unwrap_err().to_string();
+        assert!(
+            error.contains("listener.allowed_origins"),
+            "{origin}: {error}"
+        );
+        assert!(!error.contains("synthetic-marker"));
+    }
 }

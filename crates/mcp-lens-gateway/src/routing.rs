@@ -100,6 +100,10 @@ impl ServerRoute {
             .config
             .allowed_hosts
             .extend(http.allowed_hosts.iter().cloned());
+        service
+            .config
+            .allowed_origins
+            .clone_from(&http.allowed_origins);
         Self {
             health: ServerHealth::new(name, true, false),
             service: Some((service, operations)),

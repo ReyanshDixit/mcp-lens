@@ -720,3 +720,60 @@ fn chart_bucket_size_changes_only_at_range_boundaries() {
         86_400_000
     );
 }
+
+#[tokio::test]
+async fn malformed_dashboard_queries_use_themed_error_response() {
+    let (_, app) = populated().await;
+    for path in [
+        "/?from=1&from=2",
+        "/calls?server=alpha&server=beta",
+        "/cost?server=alpha&server=beta",
+    ] {
+        let response = app
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(
+            response
+                .headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store"),
+            "{path}"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("content-security-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some(
+                "default-src 'none'; style-src 'unsafe-inline'; font-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+            ),
+            "{path}"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("text/html; charset=utf-8"),
+            "{path}"
+        );
+        let body = String::from_utf8(
+            to_bytes(response.into_body(), 2_000_000)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(body.contains("<h1>Invalid dashboard query</h1>"), "{path}");
+        assert!(body.contains("Back to summary"), "{path}");
+        assert!(
+            !body.contains("Failed to deserialize query string"),
+            "{path}"
+        );
+        assert!(!body.contains("duplicate field"), "{path}");
+    }
+}

@@ -35,6 +35,7 @@ pub struct Listener {
     pub port: u16,
     pub mcp_path: String,
     pub allowed_hosts: Vec<String>,
+    pub allowed_origins: Vec<String>,
 }
 impl Default for Listener {
     fn default() -> Self {
@@ -43,6 +44,7 @@ impl Default for Listener {
             port: 8080,
             mcp_path: "/mcp".into(),
             allowed_hosts: Vec::new(),
+            allowed_origins: Vec::new(),
         }
     }
 }
@@ -376,6 +378,16 @@ impl Config {
                     .collect()
             };
         }
+        if let Some(value) = env("MCP_LENS_ALLOWED_ORIGINS")? {
+            config.listener.allowed_origins = if value.trim().is_empty() {
+                Vec::new()
+            } else {
+                value
+                    .split(',')
+                    .map(|origin| origin.trim().to_owned())
+                    .collect()
+            };
+        }
         override_value!(config.storage.db_path, "MCP_LENS_DATABASE", "SQLite path");
         override_value!(config.storage.db_path, "MCP_LENS_DB_PATH", "SQLite path");
         override_value!(
@@ -492,7 +504,15 @@ impl Config {
                 args: if url.is_none() {
                     Some(
                         serde_json::from_str(args.as_deref().unwrap_or("[]")).map_err(|e| {
-                            invalid("MCP_LENS_DOWNSTREAM_ARGS", e, "JSON array of strings")
+                            invalid(
+                                "MCP_LENS_DOWNSTREAM_ARGS",
+                                format!(
+                                    "invalid JSON at line {}, column {} (input redacted)",
+                                    e.line(),
+                                    e.column()
+                                ),
+                                "JSON array of strings",
+                            )
                         })?,
                     )
                 } else {
@@ -544,6 +564,18 @@ impl Config {
             }
         }
         http.allowed_hosts.clone_from(&self.listener.allowed_hosts);
+        for origin in &self.listener.allowed_origins {
+            let origin = HttpConfig::normalized_origin(origin).ok_or_else(|| {
+                invalid(
+                    "listener.allowed_origins",
+                    "invalid origin (input redacted)",
+                    "exact HTTP(S) origin without path, query, fragment, credentials or wildcard",
+                )
+            })?;
+            if !http.allowed_origins.contains(&origin) {
+                http.allowed_origins.push(origin);
+            }
+        }
         Ok(http)
     }
     pub fn validate(&self) -> Result<(), Error> {
