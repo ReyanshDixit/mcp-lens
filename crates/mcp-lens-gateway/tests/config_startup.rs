@@ -1,3 +1,5 @@
+mod fixture_support;
+
 use mcp_lens_core::{cost::CallStatus, pricing::PricingModel};
 use mcp_lens_storage_sqlite::{CostEventFilter, SqliteStore};
 use serde_json::{Value, json};
@@ -52,10 +54,8 @@ async fn run_configured_gateway(
     let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = reserved.local_addr().unwrap().port();
     let mut command = Command::new(env!("CARGO_BIN_EXE_mcp-lens-gateway"));
-    command
+    fixture_support::isolated_fixture_env(&mut command)
         .current_dir(directory.path())
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap())
         .kill_on_drop(true)
         .env(
             "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
@@ -150,10 +150,13 @@ cost_micro_cents = 100000
         {
             break;
         }
-        assert!(
-            child.try_wait().unwrap().is_none(),
-            "gateway exited before ready"
-        );
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!(
+                "gateway exited before ready ({status}): {}",
+                std::fs::read_to_string(&logfile)
+                    .unwrap_or_else(|error| format!("could not read fixture log: {error}"))
+            );
+        }
         assert!(Instant::now() < deadline, "gateway did not become ready");
         sleep(Duration::from_millis(10)).await;
     }
@@ -256,6 +259,37 @@ cost_micro_cents = 100000
 }
 
 #[tokio::test]
+async fn isolated_fixture_environment_supports_loopback_socket() {
+    let mut command = Command::new("python3");
+    fixture_support::isolated_fixture_env(&mut command);
+    let vars: Vec<_> = command.as_std().get_envs().collect();
+    assert_eq!(vars.len(), if cfg!(windows) { 2 } else { 1 });
+    assert!(vars.iter().all(|(key, _)| {
+        let key = key.to_string_lossy();
+        key.eq_ignore_ascii_case("PATH") || cfg!(windows) && key.eq_ignore_ascii_case("SystemRoot")
+    }));
+    let output = tokio::time::timeout(
+        Duration::from_secs(10),
+        command
+            .args([
+                "-c",
+                "import socket; listener = socket.socket(); listener.bind(('127.0.0.1', 0)); assert listener.getsockname()[1] != 0; listener.close()",
+            ])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("isolated socket fixture timed out")
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "isolated socket fixture exited with {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
 async fn toml_gateway_applies_pricing_to_real_mcp_call() {
     run_configured_gateway(true, 1.0, None).await;
 }
@@ -293,10 +327,8 @@ cost_micro_cents = 1
     .unwrap();
     let launch = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_mcp-lens-gateway"));
-        command
+        fixture_support::isolated_fixture_env(&mut command)
             .current_dir(dir.path())
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap())
             .kill_on_drop(true);
         command
     };

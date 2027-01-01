@@ -1,3 +1,5 @@
+mod fixture_support;
+
 use axum::{
     Json, Router,
     extract::State,
@@ -238,10 +240,8 @@ args = [{script}, {marker}]
         std::fs::write(&config, file).unwrap();
         let output = std::fs::File::create(&logs).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_mcp-lens-gateway"));
-        command
+        fixture_support::isolated_fixture_env(&mut command)
             .current_dir(directory.path())
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap())
             .env("MCP_LENS_LOG_FORMAT", "json")
             .stdout(output.try_clone().unwrap())
             .stderr(output)
@@ -263,10 +263,13 @@ args = [{script}, {marker}]
             {
                 break;
             }
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "gateway exited before ready"
-            );
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!(
+                    "gateway exited before ready ({status}): {}",
+                    std::fs::read_to_string(&logs)
+                        .unwrap_or_else(|error| format!("could not read fixture log: {error}"))
+                );
+            }
             assert!(Instant::now() < deadline, "gateway did not become ready");
             sleep(Duration::from_millis(10)).await;
         }
@@ -661,10 +664,8 @@ async fn startup_rejects_zero_enabled_and_legacy_override_with_multiple_entries(
     let db = directory.path().join("gateway.db");
     let run = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_mcp-lens-gateway"));
-        command
+        fixture_support::isolated_fixture_env(&mut command)
             .current_dir(directory.path())
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap())
             .kill_on_drop(true)
             .arg("--config")
             .arg(&config);
