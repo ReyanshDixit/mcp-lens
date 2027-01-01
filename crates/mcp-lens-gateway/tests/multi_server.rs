@@ -17,10 +17,12 @@ use std::{
     },
     time::Duration,
 };
+#[cfg(unix)]
+use tokio::time::timeout;
 use tokio::{
     process::{Child, Command},
     task::JoinHandle,
-    time::{Instant, sleep, timeout},
+    time::{Instant, sleep},
 };
 
 static STARTUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -90,6 +92,7 @@ async fn http_mcp(
 struct FixtureServer {
     endpoint: String,
     traces: String,
+    #[cfg(unix)]
     state: Arc<HttpFixture>,
     task: JoinHandle<()>,
 }
@@ -116,6 +119,7 @@ impl FixtureServer {
         Self {
             endpoint: format!("http://{addr}/mcp"),
             traces: format!("http://{addr}/v1/traces"),
+            #[cfg(unix)]
             state,
             task,
         }
@@ -131,7 +135,9 @@ impl Drop for FixtureServer {
 struct GatewayProcess {
     _directory: tempfile::TempDir,
     db: PathBuf,
+    #[cfg(unix)]
     marker: PathBuf,
+    #[cfg(unix)]
     logs: PathBuf,
     base: String,
     client: reqwest::Client,
@@ -267,7 +273,9 @@ args = [{script}, {marker}]
         Self {
             _directory: directory,
             db,
+            #[cfg(unix)]
             marker,
+            #[cfg(unix)]
             logs,
             base,
             client,
