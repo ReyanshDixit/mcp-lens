@@ -372,6 +372,7 @@ Use the exact key names below. Rates and limits are integers unless otherwise sp
 | `listener.port` | `MCP_LENS_PORT` | `8080` | Unsigned 16-bit port, 1-65535. |
 | `listener.mcp_path` | `MCP_LENS_PATH` | `"/mcp"` | Absolute static path; nonempty segments of ASCII letters, digits, hyphen, underscore or dot, excluding `.` and `..`; must not collide with `/`, `/health`, `/healthz`, `/readyz`, `/metrics`, `/calls`, `/calls/*`, `/servers`, `/cost`. |
 | `listener.allowed_hosts` | `MCP_LENS_ALLOWED_HOSTS` (comma-separated) | `[]` | Additional nonempty hostname/authority entries, with optional numeric port; no user info or wildcards. Empty environment value sets an empty list. |
+| `listener.allowed_origins` | `MCP_LENS_ALLOWED_ORIGINS` (comma-separated) | `[]` | Additional exact trusted browser HTTP(S) origins. Default local HTTP origins use the listener port; absent Origin is allowed. Explicit ports or scheme defaults are matched exactly; no wildcard, path, query, fragment, credentials or opaque `null` origin. Empty environment value clears additional entries. |
 | `storage.db_path` | `MCP_LENS_DB_PATH`, `MCP_LENS_DATABASE` (legacy) | `"./mcp-lens.db"` | Writable database file with an existing writable parent; `":memory:"` is for ephemeral testing. |
 | `storage.max_connections` | `MCP_LENS_SQLITE_MAX_CONNECTIONS` | `8` | Positive unsigned 32-bit pool size. Not an HTTP connection or concurrency limit. |
 | `storage.retention_days` | `MCP_LENS_RETENTION_DAYS` | `30` | Unsigned 32-bit days; `0` disables deletion. |
@@ -390,7 +391,7 @@ Use the exact key names below. Rates and limits are integers unless otherwise sp
 
 </details>
 
-Standard OTLP exporter environment settings, including `OTEL_EXPORTER_OTLP_HEADERS` and the SDK's timeout settings, are honored by the exporter. `http_rate_microusd` is a legacy observation and does not set tool pricing. Startup logs expose URL origins only, child command presence and argument counts rather than argument values. Invalid TOML diagnostics identify the input location without dumping its contents.
+Standard OTLP exporter environment settings, including `OTEL_EXPORTER_OTLP_HEADERS` and the SDK's timeout settings, are honored by the exporter. `http_rate_microusd` is a legacy observation and does not set tool pricing. Startup logs expose URL origins only, child command presence and argument counts rather than argument values. Invalid TOML and malformed legacy argument JSON diagnostics identify the input location without dumping their contents.
 
 **Downstream array** (`[[servers]]`, defaults to an empty list):
 
@@ -665,7 +666,7 @@ The instruments are:
 | `mcp_lens_retention_runs_total` | Counter | `status` (success, error); completed scheduled passes |
 | `mcp_lens_otlp_export_failures_total` | Counter | No labels; failed OTLP export invocations, not failed spans |
 
-Histogram buckets are defined in milliseconds as 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000 and 30000, then exported as seconds. Tool-metric label pairs are capped at 1024 normal series; excess pairs are grouped into `_other`. Storage operation labels are bounded to `record_cost_event`, `refresh_pricing`, `record_request_span`, `request_summary`, `metrics_summary`, `get_cost_event`, `seed_pricing`, `list_cost_events`, `cost_summary_by_server`, `cost_summary_by_tool`, `cost_summary_by_caller`, `cost_timeseries`, `get_tenant`, `register_server`, `list_servers`, `recent_spans`, `span_by_trace_id`, `record_spans`, `retain_before`, `task_id_for_call` and `cost_summary_by_task`.
+Histogram buckets are defined in milliseconds as 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000 and 30000, then exported as seconds. Tool-metric label pairs are capped at 1024 normal series; excess pairs use the reserved Prometheus labels `server="<overflow>",tool="<overflow>"`, which cannot identify a configured server. Update selectors for the previous `_other` overflow labels; a genuine `_other` server/tool pair remains separately attributed. Storage operation labels are bounded to `record_cost_event`, `refresh_pricing`, `record_request_span`, `request_summary`, `metrics_summary`, `get_cost_event`, `seed_pricing`, `list_cost_events`, `cost_summary_by_server`, `cost_summary_by_tool`, `cost_summary_by_caller`, `cost_timeseries`, `get_tenant`, `register_server`, `list_servers`, `recent_spans`, `span_by_trace_id`, `record_spans`, `retain_before`, `task_id_for_call` and `cost_summary_by_task`.
 
 Example PromQL from the operations guide:
 
@@ -682,7 +683,7 @@ mcp_lens_inflight_requests
 
 </details>
 
-Tool-metric label pairs are capped (1024 normal series, excess grouped into `_other`); counters reset on restart and may lag responses briefly. Storage counters cover failed or cancelled operations, not each internal contention retry. The retention counter includes deadline failures but excludes passes interrupted by intentional shutdown. OTLP export failures count terminal export errors reported by the SDK, not internal retries, partial-success responses, dropped batches, or individual spans. Scrape through trusted monitoring ingress. Record latency, error, timeouts and persistence failure warnings; alert on unavailable enabled servers even when global readiness is 200.
+Tool-metric label pairs are capped (1024 normal series, excess grouped into the reserved `<overflow>` server/tool label pair); counters reset on restart and may lag responses briefly. Storage counters cover failed or cancelled operations, not each internal contention retry. The retention counter includes deadline failures but excludes passes interrupted by intentional shutdown. OTLP export failures count terminal export errors reported by the SDK, not internal retries, partial-success responses, dropped batches, or individual spans. Scrape through trusted monitoring ingress. Record latency, error, timeouts and persistence failure warnings; alert on unavailable enabled servers even when global readiness is 200.
 
 Enabled servers are probed concurrently during startup with a real initialization handshake bounded by the smaller of the configured downstream deadline and two seconds, then an explicit close attempt with a separate 100 ms bound. A route last known down is rechecked on request; it returns 503 if unavailable. Actual client connections are independent and lazy per session. Probe status is not continuous health monitoring; established sessions can fail afterward.
 
@@ -762,7 +763,7 @@ The healthcheck must exit zero; inspect readiness for the configured server's `u
 | Check | Action |
 | --- | --- |
 | Network boundary | Keep the gateway private. Use an authenticated reverse proxy that terminates TLS; never publish the gateway directly to an untrusted network. |
-| Authentication and routing | Authorize access to tool paths and dashboard/metrics at ingress; forward approved Host headers and set `listener.allowed_hosts` explicitly if using DNS names. Ensure the proxy supports Streamable HTTP/SSE without unwanted buffering and preserves session/version headers. |
+| Authentication and routing | Authorize access to tool paths and dashboard/metrics at ingress; forward approved Host headers and set `listener.allowed_hosts` explicitly if using DNS names; preserve the real incoming Origin header and explicitly set `listener.allowed_origins` for trusted browser origins. Ensure the proxy supports Streamable HTTP/SSE without unwanted buffering and preserves session/version headers. |
 | Identity | Validate or replace both `params._meta.identity` and untrusted `X-Caller-*` headers using verified caller information. |
 | Runtime limits | Set global/per-server tool-call admission limits and configure ingress request body, concurrent sessions/connections, request rate and timeout budgets. Use realistic server-specific rates and trusted tools; pool size is not an HTTP concurrency cap. |
 | Downstreams and collector | Use trusted executable paths/URLs, define intended prices, verify each enabled server's readiness, set OTLP collector and credentials, and inspect logs and correlated spans. |
@@ -779,13 +780,14 @@ Report suspected vulnerabilities privately via the instructions in [SECURITY.md]
 
 mcp-lens deliberately does not implement built-in authentication, authorization, TLS termination, caller identity verification, or multi-tenant access controls. It accepts metadata supplied in the MCP body and headers. An authenticated reverse proxy is the production trust boundary: only trusted proxies/clients should reach the listener. Identity is never a substitute for authentication; the body metadata object takes precedence over headers, so merely stripping caller headers cannot prevent identity spoofing.
 
-Host checks protect against unexpected authorities and help limit DNS rebinding; they are not access control. The default accepted hosts are loopback `127.0.0.1:<port>` and `localhost:<port>` (localhost case-insensitive; without port accepted for port 80). Add explicit authorities to `listener.allowed_hosts`; matching is case-insensitive, entries with a port match exactly, entries without a port match the hostname. For example, behind an authenticated local proxy:
+Host and Origin checks protect against unexpected authorities and help limit DNS rebinding; they are not access control. The default accepted hosts are loopback `127.0.0.1:<port>` and `localhost:<port>` (localhost case-insensitive; without port accepted for port 80). Add explicit authorities to `listener.allowed_hosts`; matching is case-insensitive, entries with a port match exactly, entries without a port match the hostname. When an `Origin` header is present, the gateway accepts only `http://127.0.0.1:<port>`, `http://localhost:<port>` or an explicitly configured exact HTTP(S) origin (with its effective port). Malformed, duplicate, opaque and unapproved values return HTTP 403 before route dispatch. Native MCP clients without an `Origin` header are unaffected. If browser clients connect through an authenticated TLS proxy, explicitly allow their trusted frontend origins; do not assume an allowed Host implicitly authorizes an Origin. This is not CORS support or a replacement for authentication. For example, behind an authenticated local proxy:
 
 ```toml
 [listener]
 host = "127.0.0.1"
 port = 8080
 allowed_hosts = ["mcp.example.com"]
+allowed_origins = ["https://mcp.example.com"]
 ```
 
 Use your actual trusted DNS authority, not a wildcard. Do not allow an untrusted direct client to set its own trusted identity.

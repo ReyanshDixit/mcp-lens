@@ -1,6 +1,6 @@
 use crate::{UiState, templates};
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, Query, State, rejection::QueryRejection},
     http::{StatusCode, header},
     response::{Html, IntoResponse, Response},
 };
@@ -44,6 +44,12 @@ impl IntoResponse for UiError {
             ),
         )
     }
+}
+
+fn dashboard_query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, UiError> {
+    query
+        .map(|Query(query)| query)
+        .map_err(|_| UiError::BadRequest("Invalid dashboard query"))
 }
 
 fn render(code: StatusCode, markup: MaudHtml) -> Response {
@@ -125,8 +131,9 @@ pub(super) fn total_cost(rows: &[(String, i128)]) -> Result<i128, UiError> {
 
 pub(super) async fn summary(
     State(state): State<UiState>,
-    Query(query): Query<RangeQuery>,
+    query: Result<Query<RangeQuery>, QueryRejection>,
 ) -> Result<Response, UiError> {
+    let query = dashboard_query(query)?;
     let range = query.resolve(epoch_millis(SystemTime::now())?)?;
     let metrics = state
         .store
@@ -258,8 +265,9 @@ impl CallsParams {
 
 pub(super) async fn calls(
     State(state): State<UiState>,
-    Query(query): Query<CallsQuery>,
+    query: Result<Query<CallsQuery>, QueryRejection>,
 ) -> Result<Response, UiError> {
+    let query = dashboard_query(query)?;
     let params = query.resolve()?;
     let (events, total) = state
         .store
@@ -340,8 +348,9 @@ pub(super) struct CostQuery {
 
 pub(super) async fn cost(
     State(state): State<UiState>,
-    Query(query): Query<CostQuery>,
+    query: Result<Query<CostQuery>, QueryRejection>,
 ) -> Result<Response, UiError> {
+    let query = dashboard_query(query)?;
     let range = RangeQuery {
         from: query.from,
         to: query.to,

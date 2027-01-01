@@ -63,7 +63,8 @@ do not count SQLite span failures, exporter construction errors,
 flush/shutdown errors, drops before the exporter, or partial-success responses
 that the SDK logs as warnings but returns as success. Review logs separately.
 Counters reset on restart, tool-label series are capped and excess grouped
-into `_other`; missing tool series do not prove absence of failures.
+into the reserved `server="<overflow>",tool="<overflow>"` pair (formerly
+`_other`); missing tool series do not prove absence of failures.
 
 Example PromQL (scope to your gateway targets and retain instance labels):
 

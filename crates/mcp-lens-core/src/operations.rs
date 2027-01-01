@@ -11,6 +11,7 @@ use tokio::sync::watch;
 
 const BUCKETS_MS: [u64; 12] = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000];
 const SERIES_LIMIT: usize = 1024;
+const OVERFLOW_LABEL: &str = "<overflow>";
 pub const DEFAULT_MAX_PAYLOAD_BYTES: usize = 10 * 1024 * 1024;
 
 struct Admission {
@@ -51,6 +52,12 @@ struct Series {
     sum_ms: u128,
 }
 
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum SeriesKey {
+    Tool(String, String),
+    Overflow,
+}
+
 struct Inner {
     admission: watch::Sender<Admission>,
     max_inflight: usize,
@@ -60,7 +67,7 @@ struct Inner {
     connections: watch::Sender<Connections>,
     cancelled_count: AtomicUsize,
     otlp_export_failures: AtomicU64,
-    series: Mutex<BTreeMap<(String, String), Series>>,
+    series: Mutex<BTreeMap<SeriesKey, Series>>,
 }
 
 #[derive(Clone)]
@@ -264,11 +271,11 @@ impl Operations {
             tracing::warn!(server_name = %event.server_name, "metrics series lock unavailable");
             return;
         };
-        let key = (event.server_name.clone(), event.tool_name.clone());
+        let key = SeriesKey::Tool(event.server_name.clone(), event.tool_name.clone());
         let key = if series.contains_key(&key) || series.len() < SERIES_LIMIT {
             key
         } else {
-            ("_other".into(), "_other".into())
+            SeriesKey::Overflow
         };
         let value = series.entry(key).or_default();
         let idx = match event.status {
@@ -329,7 +336,11 @@ impl Operations {
         let mut costs = String::from("# TYPE mcp_lens_cost_micro_cents_total counter\n");
         let mut durations = String::from("# TYPE mcp_lens_request_duration_seconds histogram\n");
         if let Ok(series) = self.0.series.lock() {
-            for ((server, tool), value) in series.iter() {
+            for (key, value) in series.iter() {
+                let (server, tool) = match key {
+                    SeriesKey::Tool(server, tool) => (server.as_str(), tool.as_str()),
+                    SeriesKey::Overflow => (OVERFLOW_LABEL, OVERFLOW_LABEL),
+                };
                 let labels = format!("server=\"{}\",tool=\"{}\"", escape(server), escape(tool));
                 let total = value
                     .count
@@ -516,5 +527,74 @@ mod admission_tests {
         drop(guard);
         assert_eq!(operations.check_admission("db"), Ok(()));
         assert_eq!(operations.inflight(), 0);
+    }
+}
+
+#[cfg(test)]
+mod series_tests {
+    use super::*;
+    use crate::cost::CallerIdentity;
+    use crate::pricing::CostSource;
+
+    fn event(tool_name: &str, cost: i64, latency_ms: u64, status: CallStatus) -> CostEvent {
+        CostEvent {
+            tool_call_id: tool_name.into(),
+            trace_id: None,
+            span_id: None,
+            server_name: "_other".into(),
+            tool_name: tool_name.into(),
+            caller: CallerIdentity {
+                subject: "test".into(),
+                email: None,
+                role: None,
+            },
+            pricing_model: None,
+            cost_source: CostSource::Annotation,
+            cost_micro_cents: cost,
+            timestamp: 0,
+            latency_ms,
+            status,
+            tenant_id: "default".into(),
+        }
+    }
+
+    #[test]
+    fn overflow_series_never_aliases_real_label_pair() {
+        let operations = Operations::default();
+        operations.record(&event("_other", 10, 5, CallStatus::Ok));
+        for index in 0..SERIES_LIMIT - 1 {
+            operations.record(&event(&format!("tool-{index}"), 1, 1, CallStatus::Ok));
+        }
+        operations.record(&event("overflow-1", 20, 50, CallStatus::Ok));
+        operations.record(&event("overflow-2", 30, 100, CallStatus::Error));
+        operations.record(&event("_other", 40, 10, CallStatus::Timeout));
+
+        let metrics = operations.prometheus();
+        for line in [
+            r#"mcp_lens_tool_calls_total{server="_other",tool="_other",status="ok"} 1"#,
+            r#"mcp_lens_tool_calls_total{server="_other",tool="_other",status="error"} 0"#,
+            r#"mcp_lens_tool_calls_total{server="_other",tool="_other",status="timeout"} 1"#,
+            r#"mcp_lens_cost_micro_cents_total{server="_other",tool="_other"} 50"#,
+            r#"mcp_lens_request_duration_seconds_bucket{server="_other",tool="_other",le="0.010"} 2"#,
+            r#"mcp_lens_tool_calls_total{server="<overflow>",tool="<overflow>",status="ok"} 1"#,
+            r#"mcp_lens_tool_calls_total{server="<overflow>",tool="<overflow>",status="error"} 1"#,
+            r#"mcp_lens_cost_micro_cents_total{server="<overflow>",tool="<overflow>"} 50"#,
+            r#"mcp_lens_request_duration_seconds_bucket{server="<overflow>",tool="<overflow>",le="0.050"} 1"#,
+            r#"mcp_lens_request_duration_seconds_count{server="<overflow>",tool="<overflow>"} 2"#,
+        ] {
+            assert!(
+                metrics.lines().any(|actual| actual == line),
+                "missing {line}"
+            );
+        }
+        assert!(!metrics.contains(r#"tool="overflow-1""#));
+        assert!(!metrics.contains(r#"tool="overflow-2""#));
+        assert_eq!(
+            metrics
+                .lines()
+                .filter(|line| line.starts_with("mcp_lens_cost_micro_cents_total{"))
+                .count(),
+            SERIES_LIMIT + 1
+        );
     }
 }

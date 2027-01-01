@@ -24,7 +24,14 @@ host = "127.0.0.1"
 port = 8080
 mcp_path = "/mcp"
 allowed_hosts = ["mcp.example.com"]
+allowed_origins = ["https://mcp.example.com"]
 ```
+
+Allow the exact public browser origin, including its HTTPS scheme and effective
+port. Forward the real incoming `Origin` header to the gateway unchanged; do not
+strip or rewrite it to circumvent origin checks. Native MCP clients without an
+Origin header remain supported. Authentication and CSRF protection still belong
+at the ingress and authentication adapter.
 
 ## Static Traefik configuration
 

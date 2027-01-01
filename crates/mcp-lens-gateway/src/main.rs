@@ -30,6 +30,7 @@ struct HttpConfig {
     port: u16,
     bind_ip: Ipv4Addr,
     allowed_hosts: Vec<String>,
+    allowed_origins: Vec<String>,
 }
 
 impl HttpConfig {
@@ -60,6 +61,10 @@ impl HttpConfig {
             port,
             bind_ip: Ipv4Addr::LOCALHOST,
             allowed_hosts: Vec::new(),
+            allowed_origins: vec![
+                format!("http://127.0.0.1:{port}"),
+                format!("http://localhost:{port}"),
+            ],
         })
     }
 
@@ -76,6 +81,30 @@ impl HttpConfig {
                         && (authority.as_str() == authority.host()
                             || authority.port_u16().is_some())
                 })
+    }
+
+    fn normalized_origin(origin: &str) -> Option<String> {
+        let (scheme, authority) = origin.split_once("://")?;
+        let scheme = scheme.to_ascii_lowercase();
+        if !matches!(scheme.as_str(), "http" | "https")
+            || !authority.is_ascii()
+            || authority.contains(['/', '?', '#', '\\', '%'])
+            || !Self::valid_authority(authority)
+        {
+            return None;
+        }
+        let authority = authority.parse::<axum::http::uri::Authority>().ok()?;
+        let url = reqwest::Url::parse(origin).ok()?;
+        let host = url.host_str()?;
+        if !authority.host().eq_ignore_ascii_case(host) {
+            return None;
+        }
+        let port = url.port_or_known_default().filter(|port| *port != 0)?;
+        Some(format!("{scheme}://{}:{port}", host.to_ascii_lowercase()))
+    }
+
+    fn allows_origin(&self, origin: &str) -> bool {
+        Self::normalized_origin(origin).is_some_and(|origin| self.allowed_origins.contains(&origin))
     }
 
     fn allows_host(&self, host: &str) -> bool {
@@ -110,7 +139,18 @@ async fn local_host(State(config): State<HttpConfig>, request: Request, next: Ne
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|host| config.allows_host(host));
-    if allowed {
+    let mut origins = request.headers().get_all(header::ORIGIN).iter();
+    let origin_allowed = match origins.next() {
+        None => true,
+        Some(origin) => {
+            origins.next().is_none()
+                && origin
+                    .to_str()
+                    .ok()
+                    .is_some_and(|origin| config.allows_origin(origin))
+        }
+    };
+    if allowed && origin_allowed {
         next.run(request).await
     } else {
         StatusCode::FORBIDDEN.into_response()

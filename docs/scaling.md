@@ -129,7 +129,9 @@ from tool completions, and readiness does not imply spare admission capacity.
 `/readyz` reports per-server probe state, but a failed enabled downstream
 does not automatically make otherwise initialized gateway readiness fail.
 Alert on individual unavailable servers as well as overall health. The
-tool-metric label-pair cap groups excess cardinality into `_other`.
+tool-metric label-pair cap groups excess cardinality into the reserved
+`server="<overflow>",tool="<overflow>"` pair (formerly `_other`); ordinary
+server and tool labels are unchanged.
 Metrics are process-local and reset on restart, not a durable cost or
 audit ledger.
 
