@@ -60,6 +60,14 @@ Use mcp-lens to observe the MCP boundary alongside your existing application and
 
 <h2 align="center">Dashboard</h2>
 
+<p align="center">
+  <a href="docs/demo/mcp-lens-demo.mp4?raw=true">
+    <img src="docs/demo/mcp-lens-demo-poster.jpg" alt="Watch the mcp-lens product walkthrough" width="88%" />
+  </a>
+</p>
+
+[Watch the product walkthrough (MP4, 29 seconds)](docs/demo/mcp-lens-demo.mp4?raw=true). The video uses the redesigned dashboard with deterministic synthetic fixture data.
+
 Inspect traffic without leaving the gateway: the summary surfaces usage and latency, the calls table leads into individual trace details, and the cost page breaks down observed spending, and the servers page lists stored downstream configuration. These are real screenshots of the running gateway with deterministic synthetic data, not mockups. See [capture and reproduction notes](docs/screenshots/README.md).
 
 <p align="center">
