@@ -1,7 +1,7 @@
 # mcp-lens: 48-hour launch plan
 
 A solo-maintainer schedule for feedback and reproducible evaluation, not
-a race for views. This supersedes the broader [community launch checklist](../community/launch-checklist.md)
+a race for views. Use this directory as the canonical launch runbook and worksheet collection. Earlier duplicate community drafts are retained in the [archive](../community/archive/README.md). This supersedes the broader [community launch checklist](../community/launch-checklist.md)
 for the first 48 hours of distribution. The project is self-hosted,
 Apache-2.0, and can demonstrate its gateway locally with SQLite and a
 single Rust gateway binary. Downstream tools are separate executables or

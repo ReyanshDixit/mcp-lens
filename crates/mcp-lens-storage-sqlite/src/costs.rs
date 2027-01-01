@@ -350,6 +350,82 @@ pub struct TaskCostSummary {
     pub cost_micro_cents: i128,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CostBreakdown<T> {
+    pub rows: Vec<T>,
+    pub total_cost_micro_cents: i128,
+    pub matched_groups: u64,
+    pub excluded_invalid_groups: u64,
+}
+
+const COST_BREAKDOWN_LIMIT: i64 = 100;
+const MAX_COST_BREAKDOWN_EVENTS: i64 = i64::MAX / 65536;
+
+#[derive(sqlx::FromRow)]
+struct GroupedCostRow {
+    caller_subject: Option<String>,
+    task_id: Option<String>,
+    calls: Option<i64>,
+    high: Option<i64>,
+    b2: Option<i64>,
+    b1: Option<i64>,
+    b0: Option<i64>,
+    matched_groups: i64,
+    invalid_groups: i64,
+    t0: i64,
+    t1: i64,
+    t2: i64,
+    t3: i64,
+}
+
+fn decode_limbs(high: i64, b2: i64, b1: i64, b0: i64) -> i128 {
+    (i128::from(high) << 48) + (i128::from(b2) << 32) + (i128::from(b1) << 16) + i128::from(b0)
+}
+
+const GROUPED_COST_SQL: &str = "
+WITH grouped AS (
+    SELECT caller_subject, CASE WHEN ?4 THEN task_id ELSE '' END AS task,
+           COUNT(*) AS calls,
+           SUM(cost_micro_cents & 65535) AS l0,
+           SUM((cost_micro_cents >> 16) & 65535) AS l1,
+           SUM((cost_micro_cents >> 32) & 65535) AS l2,
+           SUM(cost_micro_cents >> 48) AS l3
+    FROM cost_events
+    WHERE tenant_id = ?1 AND timestamp BETWEEN ?2 AND ?3 AND (NOT ?4 OR task_id IS NOT NULL)
+    GROUP BY caller_subject, task
+), carry1 AS (
+    SELECT *, l1 + l0 / 65536 AS c1 FROM grouped
+), carry2 AS (
+    SELECT *, l2 + c1 / 65536 AS c2 FROM carry1
+), classified AS (
+    SELECT *, l3 + c2 / 65536 AS high, c2 % 65536 AS b2,
+           c1 % 65536 AS b1, l0 % 65536 AS b0,
+           (length(CAST(caller_subject AS BLOB)) BETWEEN 1 AND 255
+            AND instr(caller_subject, char(0)) = 0
+            AND caller_subject NOT GLOB '*[^!-~]*'
+            AND (NOT ?4 OR (length(CAST(task AS BLOB)) BETWEEN 1 AND 128
+                            AND instr(task, char(0)) = 0
+                            AND task NOT GLOB '*[^A-Za-z0-9_.:-]*'))) AS valid
+    FROM carry2
+), stats AS (
+    SELECT COUNT(*) AS matched_groups, COALESCE(SUM(NOT valid), 0) AS invalid_groups,
+           COALESCE(SUM(l0), 0) AS t0, COALESCE(SUM(l1), 0) AS t1,
+           COALESCE(SUM(l2), 0) AS t2, COALESCE(SUM(l3), 0) AS t3
+    FROM classified
+), picked AS (
+    SELECT caller_subject, task, calls, high, b2, b1, b0
+    FROM classified
+    WHERE ?5 < 0 OR valid
+    ORDER BY high DESC, b2 DESC, b1 DESC, b0 DESC, caller_subject COLLATE BINARY, task COLLATE BINARY
+    LIMIT ?5
+)
+SELECT picked.caller_subject, picked.task AS task_id, picked.calls, picked.high,
+       picked.b2, picked.b1, picked.b0, stats.*
+FROM stats LEFT JOIN picked ON TRUE
+ORDER BY picked.high DESC, picked.b2 DESC, picked.b1 DESC, picked.b0 DESC,
+         picked.caller_subject COLLATE BINARY, picked.task COLLATE BINARY
+";
+
 impl SqliteStore {
     pub async fn seed_pricing(
         &self,
@@ -460,24 +536,118 @@ impl SqliteStore {
         }).await
     }
 
+    async fn grouped_cost(
+        &self,
+        tenant_id: &str,
+        from: i64,
+        to: i64,
+        by_task: bool,
+        limit: i64,
+    ) -> Result<CostBreakdown<TaskCostSummary>, StorageError> {
+        let mut tx = self.pool.begin().await.map_err(storage_error)?;
+        let (events, invalid_cost): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COALESCE(MAX(typeof(cost_micro_cents) <> 'integer' OR cost_micro_cents < 0), 0)
+             FROM cost_events WHERE tenant_id = ?1 AND timestamp BETWEEN ?2 AND ?3 AND (NOT ?4 OR task_id IS NOT NULL)"
+        )
+        .bind(tenant_id).bind(from).bind(to).bind(by_task)
+        .fetch_one(&mut *tx).await.map_err(storage_error)?;
+        if events > MAX_COST_BREAKDOWN_EVENTS || invalid_cost != 0 {
+            return Err(invalid(
+                "cost breakdown exceeds exact integer aggregation bounds",
+            ));
+        }
+        let records = sqlx::query_as::<_, GroupedCostRow>(GROUPED_COST_SQL)
+            .bind(tenant_id)
+            .bind(from)
+            .bind(to)
+            .bind(by_task)
+            .bind(limit)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(storage_error)?;
+        tx.commit().await.map_err(storage_error)?;
+        let stats = records
+            .first()
+            .ok_or_else(|| invalid("missing cost breakdown totals"))?;
+        let mut result = CostBreakdown {
+            rows: Vec::new(),
+            total_cost_micro_cents: decode_limbs(stats.t3, stats.t2, stats.t1, stats.t0),
+            matched_groups: u64::try_from(stats.matched_groups).map_err(storage_error)?,
+            excluded_invalid_groups: if limit < 0 {
+                0
+            } else {
+                u64::try_from(stats.invalid_groups).map_err(storage_error)?
+            },
+        };
+        for row in records {
+            if let Some(caller_subject) = row.caller_subject {
+                result.rows.push(TaskCostSummary {
+                    caller_subject,
+                    task_id: row
+                        .task_id
+                        .ok_or_else(|| invalid("missing cost group task"))?,
+                    calls: u64::try_from(
+                        row.calls
+                            .ok_or_else(|| invalid("missing cost group count"))?,
+                    )
+                    .map_err(storage_error)?,
+                    cost_micro_cents: decode_limbs(
+                        row.high
+                            .ok_or_else(|| invalid("missing cost group total"))?,
+                        row.b2.ok_or_else(|| invalid("missing cost group total"))?,
+                        row.b1.ok_or_else(|| invalid("missing cost group total"))?,
+                        row.b0.ok_or_else(|| invalid("missing cost group total"))?,
+                    ),
+                });
+            }
+        }
+        Ok(result)
+    }
+
     pub async fn cost_summary_by_caller(
         &self,
         tenant_id: &str,
         from: i64,
         to: i64,
     ) -> Result<Vec<(String, i128)>, StorageError> {
-        self.metrics.observe(Operation::CostSummaryByCaller, async {
-        let mut totals = BTreeMap::new();
-        let mut rows = sqlx::query!("SELECT caller_subject, cost_micro_cents FROM cost_events WHERE tenant_id = ? AND timestamp BETWEEN ? AND ?", tenant_id, from, to)
-            .fetch(&self.pool);
-        while let Some(row) = rows.try_next().await.map_err(storage_error)? {
-            accumulate_cost(
-                totals.entry(row.caller_subject).or_default(),
-                row.cost_micro_cents,
-            )?;
-        }
-        Ok(totals.into_iter().collect())
-        }).await
+        self.metrics
+            .observe(Operation::CostSummaryByCaller, async {
+                let mut rows: Vec<_> = self
+                    .grouped_cost(tenant_id, from, to, false, -1)
+                    .await?
+                    .rows
+                    .into_iter()
+                    .map(|row| (row.caller_subject, row.cost_micro_cents))
+                    .collect();
+                rows.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+                Ok(rows)
+            })
+            .await
+    }
+
+    pub async fn top_cost_summary_by_caller(
+        &self,
+        tenant_id: &str,
+        from: i64,
+        to: i64,
+    ) -> Result<CostBreakdown<(String, i128)>, StorageError> {
+        self.metrics
+            .observe(Operation::CostSummaryByCaller, async {
+                let result = self
+                    .grouped_cost(tenant_id, from, to, false, COST_BREAKDOWN_LIMIT)
+                    .await?;
+                Ok(CostBreakdown {
+                    rows: result
+                        .rows
+                        .into_iter()
+                        .map(|row| (row.caller_subject, row.cost_micro_cents))
+                        .collect(),
+                    total_cost_micro_cents: result.total_cost_micro_cents,
+                    matched_groups: result.matched_groups,
+                    excluded_invalid_groups: result.excluded_invalid_groups,
+                })
+            })
+            .await
     }
 
     pub async fn cost_timeseries(
@@ -543,18 +713,30 @@ impl SqliteStore {
         from: i64,
         to: i64,
     ) -> Result<Vec<TaskCostSummary>, StorageError> {
-        self.metrics.observe(Operation::CostSummaryByTask, async {
-            let mut totals = BTreeMap::<(String, String), (u64, i128)>::new();
-            let mut rows = sqlx::query!("SELECT caller_subject, task_id AS \"task_id!: String\", cost_micro_cents FROM cost_events WHERE tenant_id = ? AND timestamp BETWEEN ? AND ? AND task_id IS NOT NULL", tenant_id, from, to).fetch(&self.pool);
-            while let Some(row) = rows.try_next().await.map_err(storage_error)? {
-                let (count, total) = totals.entry((row.caller_subject, row.task_id)).or_default();
-                *count = count.checked_add(1).ok_or_else(|| invalid("task call count exceeds u64"))?;
-                accumulate_cost(total, row.cost_micro_cents)?;
-            }
-            Ok(totals.into_iter().map(|((caller_subject, task_id), (calls, cost_micro_cents))| TaskCostSummary {
-                caller_subject, task_id, calls, cost_micro_cents,
-            }).collect())
-        }).await
+        self.metrics
+            .observe(Operation::CostSummaryByTask, async {
+                let mut rows = self.grouped_cost(tenant_id, from, to, true, -1).await?.rows;
+                rows.sort_unstable_by(|left, right| {
+                    (&left.caller_subject, &left.task_id)
+                        .cmp(&(&right.caller_subject, &right.task_id))
+                });
+                Ok(rows)
+            })
+            .await
+    }
+
+    pub async fn top_cost_summary_by_task(
+        &self,
+        tenant_id: &str,
+        from: i64,
+        to: i64,
+    ) -> Result<CostBreakdown<TaskCostSummary>, StorageError> {
+        self.metrics
+            .observe(Operation::CostSummaryByTask, async {
+                self.grouped_cost(tenant_id, from, to, true, COST_BREAKDOWN_LIMIT)
+                    .await
+            })
+            .await
     }
 
     pub async fn get_tenant(&self, id: &str) -> Result<Option<Tenant>, StorageError> {
@@ -574,6 +756,7 @@ impl SqliteStore {
 
     pub async fn register_server(&self, config: &ServerConfig) -> Result<(), StorageError> {
         self.metrics.observe(Operation::RegisterServer, async {
+        let config = config.redacted_metadata();
         let mut tx = self.pool.begin().await.map_err(storage_error)?;
         sqlx::query!("INSERT INTO server_config (name, transport, command, args_json, url, pricing_model_id, enabled) VALUES (?, ?, ?, ?, ?, (SELECT id FROM pricing_models WHERE server_name = ? AND tool_name IS NULL), ?) ON CONFLICT(name) DO UPDATE SET transport=excluded.transport, command=excluded.command, args_json=excluded.args_json, url=excluded.url, pricing_model_id=excluded.pricing_model_id, enabled=excluded.enabled",
             config.name, config.transport, config.command, config.args_json, config.url, config.name, config.enabled)
@@ -585,7 +768,7 @@ impl SqliteStore {
 
     pub async fn list_servers(&self) -> Result<Vec<ServerConfig>, StorageError> {
         self.metrics.observe(Operation::ListServers, async {
-        sqlx::query_as!(ServerConfig, "SELECT name, transport, command, args_json, url, pricing_model_id, enabled AS \"enabled!: bool\" FROM server_config ORDER BY name").fetch_all(&self.pool).await.map_err(storage_error)
+        sqlx::query_as!(ServerConfig, "SELECT name, transport, command, args_json, url, pricing_model_id, enabled AS \"enabled!: bool\" FROM server_config ORDER BY name").fetch_all(&self.pool).await.map(|rows| rows.iter().map(ServerConfig::redacted_metadata).collect()).map_err(storage_error)
         }).await
     }
 }

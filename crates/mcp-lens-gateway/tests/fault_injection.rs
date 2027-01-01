@@ -1,3 +1,4 @@
+#[cfg(unix)]
 #[path = "fault_injection/contention.rs"]
 mod contention;
 

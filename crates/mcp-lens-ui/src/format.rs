@@ -62,13 +62,6 @@ pub(crate) fn call_status(status: CallStatus) -> &'static str {
     }
 }
 
-pub(crate) fn pretty_json(json: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(json)
-        .ok()
-        .and_then(|value| serde_json::to_string_pretty(&value).ok())
-        .unwrap_or_else(|| json.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -26,3 +26,4 @@ tokio.workspace = true
 tower.workspace = true
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
+sqlx.workspace = true

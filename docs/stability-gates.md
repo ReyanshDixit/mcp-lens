@@ -39,6 +39,20 @@ floor as coverage grows, change the explicit `minimum=90` in
 `scripts/count-tests.sh`, update its self-test fixtures and this document
 together, and review the change. Do not lower it to conceal regressions.
 
+## Native platform checks
+
+The `native-platform` matrix builds and runs the applicable workspace tests and
+Clippy on native macOS Intel (`macos-15-intel`), macOS Arm64 (`macos-15`), and
+Windows x64 (`windows-2025`), using the [GitHub-hosted runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+Each verifies the compiler host triple and Python fixture executable; each
+requires at least 90 actual passing tests. macOS additionally runs the three
+native gateway smoke scenarios. Windows checks the actual executable's version
+and help, runs portable runtime tests, and explicitly excludes Unix-only
+signal/crash/upgrade and two-process SIGTERM contention cases via `cfg(unix)`.
+Docker smoke is Linux-only and remains required. These are verification jobs,
+not Windows binary publication or certification. The existing Linux jobs and
+release matrix remain unchanged. Platform status requires completed CI evidence.
+
 ## Four smoke scenarios
 
 1. **Environment-only deployment:** start the real optimized gateway and
@@ -177,6 +191,9 @@ pull requests and the following distinct check contexts, from GitHub
 Actions, for main:
 
 - CI / rust
+- CI / native-platform (macos-15-intel, x86_64-apple-darwin)
+- CI / native-platform (macos-15, aarch64-apple-darwin)
+- CI / native-platform (windows-2025, x86_64-pc-windows-msvc)
 - CI / audit
 - CI / deny
 - CI / release-scripts

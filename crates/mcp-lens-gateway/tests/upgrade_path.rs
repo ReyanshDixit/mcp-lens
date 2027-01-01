@@ -212,7 +212,7 @@ async fn historical_non_slug_registry_pricing_and_cost_survive_current_startup()
         registry,
         (
             LEGACY_SERVER.to_owned(),
-            "https://example.test/mcp?x=1&y=2".to_owned(),
+            "https://example.test".to_owned(),
             "legacy-price".to_owned(),
             0
         )
@@ -244,7 +244,9 @@ async fn historical_non_slug_registry_pricing_and_cost_survive_current_startup()
         .await
         .unwrap();
     assert!(servers.contains("alpha &amp; beta"));
-    assert!(servers.contains("https://example.test/mcp?x=1&amp;y=2"));
+    assert!(servers.contains("https://example.test"));
+    assert!(!servers.contains("https://example.test/mcp"));
+    assert!(!servers.contains("x=1&amp;y=2"));
     assert!(servers.contains("legacy-price"));
     assert!(!servers.contains("alpha & beta"));
     let detail = gateway

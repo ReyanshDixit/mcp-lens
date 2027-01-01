@@ -360,20 +360,14 @@ pub(super) async fn cost(
         .store
         .cost_summary_by_server(TENANT, range.from, range.to)
         .await?;
-    let mut callers = state
+    let callers = state
         .store
-        .cost_summary_by_caller(TENANT, range.from, range.to)
+        .top_cost_summary_by_caller(TENANT, range.from, range.to)
         .await?;
-    let mut tasks = state
+    let tasks = state
         .store
-        .cost_summary_by_task(TENANT, range.from, range.to)
+        .top_cost_summary_by_task(TENANT, range.from, range.to)
         .await?;
-    tasks.sort_by(|a, b| {
-        b.cost_micro_cents
-            .cmp(&a.cost_micro_cents)
-            .then_with(|| a.caller_subject.cmp(&b.caller_subject))
-            .then_with(|| a.task_id.cmp(&b.task_id))
-    });
     let options: BTreeSet<_> = state
         .store
         .list_servers()
@@ -395,14 +389,9 @@ pub(super) async fn cost(
         None => Vec::new(),
     };
     sort_cost(&mut servers);
-    sort_cost(&mut callers);
     sort_cost(&mut tools);
-    let totals = [
-        total_cost(&servers)?,
-        total_cost(&tools)?,
-        total_cost(&callers)?,
-    ];
-    let breakdowns = [&servers[..], &tools[..], &callers[..]];
+    let totals = [total_cost(&servers)?, total_cost(&tools)?];
+    let breakdowns = [&servers[..], &tools[..]];
     Ok(render(
         StatusCode::OK,
         templates::cost::render(
@@ -411,6 +400,7 @@ pub(super) async fn cost(
             selected.as_deref(),
             breakdowns,
             totals,
+            &callers,
             &tasks,
         ),
     ))

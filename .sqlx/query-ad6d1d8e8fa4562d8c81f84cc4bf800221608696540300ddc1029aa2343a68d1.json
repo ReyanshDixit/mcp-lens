@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE server_config SET command = ?, args_json = ?, url = ? WHERE name = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "ad6d1d8e8fa4562d8c81f84cc4bf800221608696540300ddc1029aa2343a68d1"
+}
